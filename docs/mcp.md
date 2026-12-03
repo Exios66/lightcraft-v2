@@ -240,6 +240,11 @@ error. With `wait: true` the call blocks and replies with the result.
 MI-GAN model makes; the reply carries `fill`: `filled`, `queued` (the desktop app fills in the
 background), `modelMissing` or `failed` (with `message`). Without the model the spot stays and
 renders as Content-Aware fill. `cmd_spot_refill {index?}` makes the fill again (one undo step).
+A fill is never copied to another photo: when `cmd_develop_paste`, `cmd_develop_pastePrevious`,
+`cmd_develop_sync` or `cmd_preset_apply` bring Sneaky Erase spots, the photos they wrote get fills of
+their own, and the reply carries `fills: {filled, queued, modelMissing, failed, message?}` (counts of
+the spots, and why the first that was not filled or queued was not); without such spots it has no
+`fills`.
 `cmd_fill_model_status` reports whether the model is installed, its folder, size, licence and the
 download's progress; `cmd_fill_model_download {acknowledged: true}` downloads it (only after the user
 agreed to the licence) and `cmd_fill_model_cancel` stops it. See [Sneaky Erase](sneaky-erase.md).
