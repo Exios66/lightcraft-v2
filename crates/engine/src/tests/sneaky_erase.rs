@@ -580,3 +580,26 @@ fn cancelling_the_queue_drops_its_fills_and_clears_the_task() {
     assert!(fill_tasks(&s).is_empty(), "the task is cleared");
     assert!(calls.load(SeqCst) < 4, "the queued jobs ran anyway");
 }
+
+#[test]
+fn a_burst_of_updates_to_one_stroke_runs_the_model_for_the_newest_only() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let (open, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let mut s = Session::with_demo();
+    s.filler.set_model_for_tests(Arc::new(Gated { open: open.clone(), calls: calls.clone() }));
+    s.filler.background = true;
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.3, 0.5]], "size": 0.03})).unwrap();
+    // a drag: one update per frame, each queueing a fill
+    let n = 12;
+    for _ in 0..n {
+        s.execute("spot.update", &json!({"index": 0, "move": [0.02, 0.0]})).unwrap();
+    }
+    open.store(true, SeqCst);
+    settle(&mut s);
+    let ran = calls.load(SeqCst);
+    assert!(ran <= 2, "the model ran {ran} times for {} queued fills of one stroke", n + 1);
+    let sp = &spots(&s)[0];
+    let r = sp.fill.as_ref().expect("the stroke is filled where it ended").rect;
+    let p = sp.points[0];
+    assert!(r[0] <= p.x && p.x <= r[2] && r[1] <= p.y && p.y <= r[3], "{r:?} misses the stroke at {p:?}");
+}

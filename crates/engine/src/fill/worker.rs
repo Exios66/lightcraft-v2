@@ -6,12 +6,16 @@
 //! (possibly inconsistent) model and leaves the worker ready for the next job. The pending count
 //! drops only after a job's reply is sent, so a caller that sees no pending jobs has seen every
 //! reply. The model is unloaded after [`IDLE_UNLOAD`] without jobs.
+//!
+//! A job for a spot supersedes the ones queued before it for the same spot (a drag queues one per
+//! frame): those are skipped, and one that was already running when it came is not applied.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use lightcraft_develop::{DevelopSettings, Spot, StoredFill};
@@ -41,6 +45,8 @@ pub struct Job {
     pub budget: usize,
     /// Set by [`Worker::submit`] (a job from before a cancel is skipped): leave it 0.
     pub epoch: u64,
+    /// Set by [`Worker::submit`] (a newer job for the same spot supersedes this one): leave it 0.
+    pub generation: u64,
     pub reply: mpsc::Sender<Outcome>,
 }
 
@@ -60,6 +66,29 @@ struct Shared {
     /// Bumped by [`Worker::clear`].
     epoch: AtomicU64,
     loaded: AtomicBool,
+    /// The last generation handed out.
+    generation: AtomicU64,
+    /// The newest job's generation for each (photo, spot index) with a job queued or running.
+    newest: Mutex<HashMap<(PhotoId, usize), u64>>,
+}
+
+impl Shared {
+    fn newest(&self) -> std::sync::MutexGuard<'_, HashMap<(PhotoId, usize), u64>> {
+        self.newest.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// No newer job for `job`'s spot has been queued.
+    fn is_newest(&self, job: &Job) -> bool {
+        self.newest().get(&(job.photo, job.index)).is_none_or(|g| *g == job.generation)
+    }
+
+    /// `job` is done: its spot has no job left unless a newer one was queued.
+    fn forget(&self, job: &Job) {
+        let mut newest = self.newest();
+        if newest.get(&(job.photo, job.index)) == Some(&job.generation) {
+            newest.remove(&(job.photo, job.index));
+        }
+    }
 }
 
 /// Decrements the pending count when dropped (also when unwinding).
@@ -126,6 +155,8 @@ impl Worker {
             self.shared = Arc::default();
         }
         job.epoch = self.shared.epoch.load(Ordering::SeqCst);
+        job.generation = self.shared.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.shared.newest().insert((job.photo, job.index), job.generation);
         self.shared.pending.fetch_add(1, Ordering::SeqCst);
         let job = match &self.tx {
             Some(tx) => match tx.send(job) {
@@ -169,18 +200,19 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let done = Done(&shared.pending);
-        if job.epoch != shared.epoch.load(Ordering::SeqCst) {
-            continue; // cancelled while queued
+        // (skipped when cancelled or superseded while queued; not applied when that happened while it ran)
+        let live = |job: &Job| job.epoch == shared.epoch.load(Ordering::SeqCst) && shared.is_newest(job);
+        if live(&job) {
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| run_job(&mut loaded, &job))).unwrap_or_else(|_| {
+                loaded = None;
+                Err("the Sneaky Erase model stopped unexpectedly".to_string())
+            });
+            shared.loaded.store(loaded.is_some() || job.model.is_some(), Ordering::SeqCst);
+            if live(&job) {
+                let _ = job.reply.send(Outcome { photo: job.photo, index: job.index, spot: job.spot.clone(), result: result.map(Some) });
+            }
         }
-        let result = std::panic::catch_unwind(AssertUnwindSafe(|| run_job(&mut loaded, &job))).unwrap_or_else(|_| {
-            loaded = None;
-            Err("the Sneaky Erase model stopped unexpectedly".to_string())
-        });
-        shared.loaded.store(loaded.is_some() || job.model.is_some(), Ordering::SeqCst);
-        if job.epoch == shared.epoch.load(Ordering::SeqCst) {
-            let Job { photo, index, spot, reply, .. } = job;
-            let _ = reply.send(Outcome { photo, index, spot, result: result.map(Some) });
-        }
+        shared.forget(&job);
         drop(done);
     }
 }

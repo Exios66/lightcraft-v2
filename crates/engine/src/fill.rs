@@ -535,6 +535,7 @@ impl Session {
                 dir: self.filler.dir.clone(),
                 budget,
                 epoch: 0,
+                generation: 0,
                 reply: self.filler.worker.reply(),
             };
             return match self.filler.worker.submit(job) {
