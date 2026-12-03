@@ -10,11 +10,13 @@ pub mod controls;
 pub mod presets;
 pub mod segmask;
 pub mod settings;
+pub mod stored_fill;
 
 pub use controls::{CONTROLS, ControlSpec, Section, Track};
 pub use presets::{Preset, SettingsGroup, apply_partial, extract_groups};
 pub use segmask::{SegMask, with_grid_interner};
 pub use settings::*;
+pub use stored_fill::{MAX_FILL_SIDE, MAX_STORED_FILL_BYTES, StoredFill};
 
 use serde_json::Value;
 
@@ -56,6 +58,7 @@ impl DevelopSettings {
     pub fn from_untrusted_json(v: &Value) -> Result<DevelopSettings, serde_json::Error> {
         let mut s = DevelopSettings::from_json(v)?;
         s.keep_in_range(&DevelopSettings::default());
+        s.cap_stored_fills();
         Ok(s)
     }
 
@@ -531,5 +534,26 @@ mod tests {
         let next = s.next_mask_id();
         assert!(!s.masks.iter().any(|m| m.id == next), "{next}");
         assert_eq!(next, 2);
+    }
+
+    #[test]
+    fn sneaky_erase_spots_serialize_as_sneaky_erase_and_old_spots_keep_their_hash() {
+        let plain = DevelopSettings { spots: vec![Spot::default()], ..Default::default() };
+        assert!(!serde_json::to_string(&plain).unwrap().contains("fill"));
+        let s = Spot { mode: SpotMode::SneakyErase, ..Default::default() };
+        assert_eq!(serde_json::to_value(&s).unwrap()["mode"], "sneakyErase");
+    }
+
+    #[test]
+    fn untrusted_settings_keep_stored_fills_within_the_budget() {
+        let big = "A".repeat(MAX_STORED_FILL_BYTES / 2 + 1);
+        let fill = StoredFill { model: "t".into(), rect: [0.0, 0.0, 1.0, 1.0], w: 1, h: 1, data: big, grid: None };
+        let spot =
+            Spot { mode: SpotMode::SneakyErase, points: vec![lightcraft_geom::Point::new(0.5, 0.5)], fill: Some(fill.clone()), ..Default::default() };
+        let heal = Spot { mode: SpotMode::Heal, fill: Some(fill), ..spot.clone() };
+        let v = serde_json::to_value(DevelopSettings { spots: vec![spot.clone(), spot.clone(), spot, heal], ..Default::default() }).unwrap();
+        let s = DevelopSettings::from_untrusted_json(&v).unwrap();
+        assert_eq!(s.spots.len(), 4);
+        assert!(s.spots[0].fill.is_some() && s.spots[2].fill.is_none() && s.spots[3].fill.is_none());
     }
 }
