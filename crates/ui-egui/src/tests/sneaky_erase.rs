@@ -1,0 +1,42 @@
+//! Sneaky Erase in the Remove panel: a stroke without the model installed offers the download
+//! (the spot stays, rendering as Content-Aware fill) instead of failing silently.
+
+use std::time::Duration;
+
+use serde_json::json;
+
+use crate::headless::Headless;
+use crate::state::Dialog;
+use crate::{LightcraftApp, Services};
+
+const T: Duration = Duration::from_secs(20);
+
+#[test]
+fn a_missing_model_offers_the_download() {
+    let dir = std::env::temp_dir().join(format!("lc-sneaky-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    app.session.filler.dir = Some(dir.clone());
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    for (method, params) in [("ui.set", json!({"view": "detail"})), ("engine.execute", json!({"command": "panel.remove"}))] {
+        let r = h.request(method, params, T);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    h.app.ui.tool = "sneakyErase".into();
+    h.step();
+    let id = h.app.session.active().expect("active photo");
+    assert!(h.app.ui.dialog.is_none());
+    let r = h.request(
+        "ui.pointer",
+        json!({"events": [{"kind": "down", "x": 0.4, "y": 0.4}, {"kind": "drag", "x": 0.45, "y": 0.42}, {"kind": "up", "x": 0.45, "y": 0.42}]}),
+        T,
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    let spots = h.app.session.develop_of(id).unwrap_or_default().spots.clone();
+    assert_eq!(spots.len(), 1, "the stroke stays as a spot");
+    assert_eq!(spots[0].mode, lightcraft_develop::SpotMode::SneakyErase);
+    assert!(spots[0].fill.is_none());
+    assert!(matches!(h.app.ui.dialog, Some(Dialog::FillModel { .. })), "{:?}", h.app.ui.dialog);
+    let _ = std::fs::remove_dir_all(dir);
+}

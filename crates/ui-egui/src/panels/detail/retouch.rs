@@ -125,13 +125,15 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
             "heal" => "heal",
             "clone" => "clone",
             "fill" => "fill",
+            "sneakyErase" => "sneakyErase",
             _ => "remove",
         };
         let pts: Vec<[f64; 2]> = points.iter().map(|q| [q.x, q.y]).collect();
-        let _ = app.run(
+        let r = app.run_typed(
             "spot.add",
             json!({"mode": mode, "points": pts, "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
         );
+        app.after_fill(ui.ctx(), r);
     }
 }
 
@@ -179,12 +181,14 @@ fn spot_keys(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap, d: &De
             "heal" => "heal",
             "clone" => "clone",
             "fill" => "fill",
+            "sneakyErase" => "sneakyErase",
             _ => "remove",
         };
-        let _ = app.run(
+        let r = app.run_typed(
             "spot.add",
             json!({"mode": mode, "points": [[place.0, place.1]], "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
         );
+        app.after_fill(ui.ctx(), r);
         return true;
     }
     false

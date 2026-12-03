@@ -234,6 +234,16 @@ sequence in a folder, or an AV1 video (no audio). It runs in the background and 
 `cmd_slideshow_exportStatus` gives the result (`pages`, `files`, or `frames` / `samples` / `seconds` for video) or the
 error. With `wait: true` the call blocks and replies with the result.
 
+### Sneaky Erase
+
+`cmd_spot_add {mode: "sneakyErase", points, size?, feather?, opacity?}` adds a spot whose fill the
+MI-GAN model makes; the reply carries `fill`: `filled`, `queued` (the desktop app fills in the
+background), `modelMissing` or `failed` (with `message`). Without the model the spot stays and
+renders as Content-Aware fill. `cmd_spot_refill {index?}` makes the fill again (one undo step).
+`cmd_fill_model_status` reports whether the model is installed, its folder, size, licence and the
+download's progress; `cmd_fill_model_download {acknowledged: true}` downloads it (only after the user
+agreed to the licence) and `cmd_fill_model_cancel` stops it. See [Sneaky Erase](sneaky-erase.md).
+
 ### Preview-only raws after an update
 
 A raw LightCraft couldn't decode when it was imported is shown from its embedded preview

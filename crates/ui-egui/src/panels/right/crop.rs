@@ -277,7 +277,9 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     header(ui, "Remove");
     padded(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
-            for (label, tool) in [("Remove", "remove"), ("Content-Aware", "fill"), ("Heal", "heal"), ("Clone", "clone")] {
+            for (label, tool) in
+                [("Remove", "remove"), ("Sneaky Erase", "sneakyErase"), ("Content-Aware", "fill"), ("Heal", "heal"), ("Clone", "clone")]
+            {
                 if text_button(ui, &format!("removeMode-{tool}"), label, app.ui.tool == tool).clicked() {
                     app.ui.tool = tool.into();
                 }
@@ -310,6 +312,7 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     });
     // brush settings; with a spot selected they edit that spot too
     let sel = app.session.active_spot.and_then(|i| d.spots.get(i).map(|sp| (i, sp.clone())));
+    let sp_sneaky = sel.as_ref().is_some_and(|(_, sp)| sp.mode == lightcraft_develop::SpotMode::SneakyErase);
     if let Some((i, sp)) = &sel {
         (app.ui.remove_size, app.ui.remove_feather, app.ui.remove_opacity) = (sp.size as f32, sp.feather as f32, sp.opacity as f32);
         divider(ui);
@@ -321,6 +324,18 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             lightcraft_develop::SpotMode::SneakyErase => "Sneaky Erase",
         };
         crate::panels::edit::sub_title(ui, &crate::i18n::tr_format!("{mode} spot {} of {}", i + 1, d.spots.len(), mode = crate::i18n::tr(mode)));
+        if sp.mode == lightcraft_develop::SpotMode::SneakyErase {
+            let status = if sp.fill.is_some() {
+                "Filled by the Sneaky Erase model"
+            } else if app.session.filler.busy() {
+                "Filling…"
+            } else {
+                "Not filled: showing Content-Aware fill"
+            };
+            padded(ui, |ui| {
+                ui.label(egui::RichText::new(crate::i18n::tr(status)).color(Tokens::get(ui.ctx()).text_dim));
+            });
+        }
     }
     let plain = |id: &'static str, label: &'static str, min: f64, max: f64, default: f64| lightcraft_develop::ControlSpec {
         id,
@@ -357,6 +372,10 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             ui.horizontal(|ui| {
                 if text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked() {
                     let _ = app.run("spot.refreshSource", json!({}));
+                }
+                if sp_sneaky && text_button(ui, "spotRefill", crate::i18n::tr("Try Again"), false).clicked() {
+                    let r = app.run_typed("spot.refill", json!({}));
+                    app.after_fill(ui.ctx(), r);
                 }
                 if text_button(ui, "spotDelete", crate::i18n::tr("Delete (⌫)"), false).clicked() {
                     let _ = app.run("spot.delete", json!({}));

@@ -112,6 +112,11 @@ fn every_interactive_node_has_a_name_in_every_view_and_tool() {
         let h = harness(ViewMode::Detail, right);
         problems.extend(audit(&h, &format!("Detail/{right:?}")));
     }
+    // the Sneaky Erase model dialog
+    let mut h = harness(ViewMode::Detail, RightPanel::Remove);
+    h.state_mut().offer_fill_download();
+    h.run_steps(6);
+    problems.extend(audit(&h, "dialog.fillModel"));
     // the dialogs: each a window with a title, every control in it named
     for dialog in [
         "dialog.export",
@@ -331,4 +336,40 @@ fn import_button_describes_its_shortcut_as_this_platform_writes_it() {
     let sc = lightcraft_ui_egui::shortcuts::shortcut_of(&h.state().ui.settings.keymap, "file.addPhotos").expect("Import Photos… has a shortcut");
     let help = lightcraft_ui_egui::menubar::shortcut_text(sc, mac);
     assert!(button_described(&h, "Import Photos…", &help), "a button named \"Import Photos…\" describing {help:?}");
+}
+
+/// The Remove panel's mode row names Sneaky Erase as a button, Tab reaches it before Content-Aware,
+/// and activating it selects it.
+#[test]
+fn sneaky_erase_mode_is_named_selectable_and_reachable_with_tab() {
+    let mut h = harness(ViewMode::Detail, RightPanel::Remove);
+    let mode = |h: &Harness<'_, LightcraftApp>, name: &str| {
+        h.root()
+            .children_recursive()
+            .map(|n| n.accesskit_node())
+            .find(|n| n.role() == Role::Button && n.label().as_deref() == Some(name))
+            .map(|n| n.data().is_selected().or_else(|| n.data().toggled().map(|t| t != egui::accesskit::Toggled::False)))
+    };
+    assert!(mode(&h, "Sneaky Erase").is_some(), "a button named Sneaky Erase");
+    assert_ne!(mode(&h, "Sneaky Erase"), Some(Some(true)), "not selected before it is chosen");
+    let mut order: Vec<String> = vec![];
+    for _ in 0..300 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(1);
+        let focused = h.root().children_recursive().map(|n| n.accesskit_node()).find(|n| n.is_focused()).and_then(|n| n.label());
+        if let Some(l) = focused {
+            if order.last() != Some(&l) {
+                order.push(l.clone());
+            }
+            if l == "Sneaky Erase" {
+                break;
+            }
+        }
+    }
+    assert_eq!(order.last().map(String::as_str), Some("Sneaky Erase"), "Tab reaches it: {order:?}");
+    assert!(!order.iter().any(|l| l == "Content-Aware"), "before Content-Aware: {order:?}");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(mode(&h, "Sneaky Erase"), Some(Some(true)), "selected once activated");
+    assert_eq!(h.state().ui.tool, "sneakyErase");
 }

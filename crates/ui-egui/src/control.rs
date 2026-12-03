@@ -448,6 +448,7 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
                         d,
                         crate::state::Dialog::Import { .. }
                             | crate::state::Dialog::SamModel { .. }
+                            | crate::state::Dialog::FillModel { .. }
                             | crate::state::Dialog::SmartRules { .. }
                             | crate::state::Dialog::SaveEffect { .. }
                             | crate::state::Dialog::CaptureTime { .. }
