@@ -512,7 +512,7 @@ fn fill_decodes(ctx: &egui::Context, fill: &lightcraft_develop::StoredFill) -> b
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (&fill.data, fill.w, fill.h, fill.rect.map(f64::to_bits), fill.grid).hash(&mut h);
-    let key = egui::Id::new(("sneaky-fill-decodes", h.finish()));
+    let key = egui::Id::unique(("sneaky-fill-decodes", h.finish()));
     if let Some(ok) = ctx.data(|d| d.get_temp::<bool>(key)) {
         return ok;
     }

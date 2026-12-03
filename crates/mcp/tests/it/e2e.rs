@@ -517,7 +517,7 @@ fn hostile_sneaky_erase_inputs_are_refused_or_rendered() {
     assert_eq!(replies.len(), msgs.len(), "every call is answered");
     for r in &replies {
         assert!(r["error"].is_null(), "a protocol error, not a tool result: {r}");
-        if r["id"].as_u64().is_some_and(|id| id >= 300 && id < 400 || id == 402) {
+        if r["id"].as_u64().is_some_and(|id| (300..400).contains(&id) || id == 402) {
             assert_eq!(r["result"]["isError"], false, "the photo no longer renders: {r}");
         }
     }

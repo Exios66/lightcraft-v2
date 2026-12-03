@@ -77,7 +77,7 @@ fn try_again_is_offered_for_an_unfilled_spot_only() {
     }
     let id = h.app.session.active().expect("active photo");
     h.app.session.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
-    let mut with_fill = |h: &mut Headless, fill: Option<lightcraft_develop::StoredFill>| {
+    let with_fill = |h: &mut Headless, fill: Option<lightcraft_develop::StoredFill>| {
         let mut d = (*h.app.session.develop_of(id).unwrap()).clone();
         d.spots[0].fill = fill;
         h.app.session.set_develop(id, d, "test").unwrap();
