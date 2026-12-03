@@ -73,6 +73,8 @@ Her areas lean **small to medium**; large areas happen but are the minority.
   decision). It stays compatible with `main` by merging `main` in from time to time; each build step
   is still one reviewable commit (rule 8 in spirit). Because nothing reaches `main`, an unfinished
   step never ships, but every commit on `jjb` should still build and pass checks.
+- Work is committed on `jjb` and **pushed to `jjb-staging`** (operator's decision); nothing is
+  pushed to `main`, which is only pulled in.
 
 ## Approaches considered
 
