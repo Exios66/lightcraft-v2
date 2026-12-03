@@ -16,8 +16,6 @@
 //! MCP, tests) they wait for the worker.
 
 #[cfg(feature = "sam")]
-mod download;
-#[cfg(feature = "sam")]
 mod worker;
 
 use std::path::PathBuf;
@@ -134,7 +132,7 @@ pub struct Segmenter {
     #[cfg(feature = "sam")]
     worker: worker::Worker,
     #[cfg(feature = "sam")]
-    download: download::Downloader,
+    download: crate::download::Downloader,
     #[cfg(feature = "sam")]
     results: (std::sync::mpsc::Sender<worker::Outcome>, std::sync::mpsc::Receiver<worker::Outcome>),
 }
@@ -152,7 +150,7 @@ impl Default for Segmenter {
             #[cfg(feature = "sam")]
             worker: worker::Worker::default(),
             #[cfg(feature = "sam")]
-            download: download::Downloader::default(),
+            download: crate::download::Downloader::default(),
             #[cfg(feature = "sam")]
             results: std::sync::mpsc::channel(),
         }

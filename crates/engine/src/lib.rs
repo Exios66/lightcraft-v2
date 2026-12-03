@@ -32,6 +32,8 @@ pub mod devices;
 pub mod disk_space;
 pub mod display;
 pub mod doc_path;
+#[cfg(not(target_arch = "wasm32"))]
+mod download;
 mod errors;
 pub mod export;
 pub mod face_download;
