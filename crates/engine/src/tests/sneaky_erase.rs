@@ -280,10 +280,12 @@ fn moving_a_sneaky_erase_spot_refills_it() {
     assert!(inside(spots(&s)[0].fill.clone().unwrap().rect));
 }
 
-/// Wait for the fill worker, then apply what it made.
+/// Wait for the fill worker, then apply what it made. (Generous: the worker decodes the full-size
+/// photo itself, which is slow on a machine busy with other test binaries.)
 fn settle(s: &mut Session) -> crate::segment::Polled {
     let mut polled = crate::segment::Polled::default();
-    for _ in 0..3000 {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    while std::time::Instant::now() < deadline {
         let p = s.fill_poll();
         polled.changed |= p.changed;
         polled.messages.extend(p.messages);
