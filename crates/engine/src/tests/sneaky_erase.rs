@@ -498,3 +498,85 @@ fn setting_the_mode_it_already_has_keeps_the_fill() {
     assert!(r.get("fill").is_none(), "{r}");
     assert_eq!(spots(&s)[0].fill, Some(fill));
 }
+
+/// A model that panics.
+struct Panics;
+
+impl Inpaint for Panics {
+    fn id(&self) -> &str {
+        "panics"
+    }
+
+    fn inpaint(&self, _: &[[f32; 3]], _: &[bool], _: usize, _: usize) -> Result<Vec<[f32; 3]>, Error> {
+        panic!("the model blew up");
+    }
+}
+
+/// A model that waits at a gate before it answers, and counts its calls.
+struct Gated {
+    open: Arc<std::sync::atomic::AtomicBool>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Inpaint for Gated {
+    fn id(&self) -> &str {
+        "gated"
+    }
+
+    fn inpaint(&self, rgb: &[[f32; 3]], known: &[bool], w: usize, h: usize) -> Result<Vec<[f32; 3]>, Error> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.calls.fetch_add(1, SeqCst);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !self.open.load(SeqCst) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        Stripes.inpaint(rgb, known, w, h)
+    }
+}
+
+fn fill_tasks(s: &Session) -> Vec<crate::activity::TaskInfo> {
+    s.activity.list().into_iter().filter(|t| t.kind == "fill").collect()
+}
+
+#[test]
+fn a_panicking_model_is_a_message_and_the_worker_carries_on() {
+    let mut s = Session::with_demo();
+    s.filler.set_model_for_tests(Arc::new(Panics));
+    s.filler.background = true;
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let polled = settle(&mut s);
+    assert!(!polled.messages.is_empty(), "the panic is reported");
+    assert!(spots(&s)[0].fill.is_none());
+    assert!(fill_tasks(&s).is_empty());
+    // the same worker makes the next fill
+    s.filler.set_model_for_tests(Arc::new(Stripes));
+    let r = s.execute("spot.refill", &json!({"index": 0})).unwrap();
+    assert_eq!(r["fill"], "queued", "{r}");
+    settle(&mut s);
+    assert!(spots(&s)[0].fill.is_some(), "the worker died with the panic");
+}
+
+#[test]
+fn cancelling_the_queue_drops_its_fills_and_clears_the_task() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let (open, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let mut s = Session::with_demo();
+    s.filler.set_model_for_tests(Arc::new(Gated { open: open.clone(), calls: calls.clone() }));
+    s.filler.background = true;
+    for x in [0.2, 0.4, 0.6, 0.8] {
+        s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[x, 0.5]], "size": 0.03})).unwrap();
+    }
+    s.fill_poll();
+    let tasks = fill_tasks(&s);
+    assert_eq!(tasks.len(), 1, "one entry for the whole queue");
+    assert!(tasks[0].cancellable);
+    s.activity.cancel(tasks[0].id).unwrap();
+    s.fill_poll(); // drops the queue (the job at the gate, if started, is dropped too)
+    open.store(true, SeqCst);
+    let polled = settle(&mut s);
+    assert!(!polled.changed, "a cancelled queue applied a fill");
+    assert!(spots(&s).iter().all(|sp| sp.fill.is_none()));
+    assert_eq!(s.filler.queued(), 0);
+    assert!(fill_tasks(&s).is_empty(), "the task is cleared");
+    assert!(calls.load(SeqCst) < 4, "the queued jobs ran anyway");
+}

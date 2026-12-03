@@ -567,10 +567,12 @@ impl Session {
             if self.filler.cancel.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 self.filler.worker.clear();
             }
+            // (pending first: a job replies before it stops counting, so every job that no longer counts has
+            // its outcome in the channel by the time it is taken)
+            let n = self.filler.worker.pending();
             for o in self.filler.worker.take_results() {
                 self.apply_fill(o, &mut polled);
             }
-            let n = self.filler.worker.pending();
             if n == 0 {
                 self.filler.task = None;
             } else {
