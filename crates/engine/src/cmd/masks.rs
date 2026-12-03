@@ -912,7 +912,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Add Remove Spot",
             [],
             None,
-            "{mode?: remove|heal|clone|fill (content-aware), points: [[x,y],…], size?: fraction of long edge, feather?, opacity?, source?: [dx,dy] (default: the best match nearby)} — selects the new spot; returns {index}",
+            "{mode?: remove|heal|clone|fill (content-aware)|sneakyErase (model fill), points: [[x,y],…], size?: fraction of long edge, feather?, opacity?, source?: [dx,dy] (default: the best match nearby)} — selects the new spot; returns {index}, and for sneakyErase {fill: filled|queued|modelMissing|failed, message?} (the spot stays unfilled, rendering as fill, when the model is missing or fails)",
             has_active,
             |s, p| {
                 let mode: SpotMode =
@@ -937,7 +937,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 };
                 let id = s.active().ok_or_else(|| bad("spot.add", "no active photo"))?;
                 let mut dd = (*s.develop_of(id).unwrap_or_default()).clone();
-                if spot.source_offset.is_none() && spot.mode != SpotMode::Fill {
+                if spot.source_offset.is_none() && !matches!(spot.mode, SpotMode::Fill | SpotMode::SneakyErase) {
                     // resolve the automatic source now: it gets a pin and stays put at every size
                     spot.source_offset = pick_source(s, id, &dd, &spot, None);
                 }
@@ -945,7 +945,12 @@ pub fn specs() -> Vec<CommandSpec> {
                 let n = dd.spots.len();
                 s.set_develop(id, dd, "Remove")?;
                 s.active_spot = Some(n - 1);
-                Ok(json!({"index": n - 1}))
+                let mut out = json!({"index": n - 1});
+                if mode == SpotMode::SneakyErase {
+                    // (the spot stays, rendering as content-aware Fill, whatever becomes of the model's fill)
+                    merge_fill(&mut out, s.fill_spot(id, n - 1).to_json(s));
+                }
+                Ok(out)
             }
         ),
         cmd!("spot.select", "Select Spot", [], None, "{index|null}", has_active, |s, p| {
@@ -971,8 +976,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(m) => Some(serde_json::from_value(m.clone()).map_err(|e| bad(c, e.to_string()))?),
                     None => None,
                 };
+                // moving or resizing the stroke, or changing its mode, makes the stored fill stale
+                let restroke = p.get("move").is_some() || p.get("size").is_some() || p.get("mode").is_some();
+                let mut refill = false;
                 spots_edit(s, c, "Edit Spot", |spots| {
                     let sp = &mut spots[i];
+                    if restroke {
+                        sp.fill = None;
+                    }
                     if let Some(d) = point(p, "move") {
                         sp.points.iter_mut().for_each(|q| *q = Point::new(q.x + d.x, q.y + d.y));
                         // the source moves along (its offset is relative to the target)
@@ -996,9 +1007,14 @@ pub fn specs() -> Vec<CommandSpec> {
                     if let Some(m) = mode {
                         sp.mode = m;
                     }
+                    refill = restroke && sp.mode == SpotMode::SneakyErase;
                     Ok(())
                 })?;
-                Ok(json!({"index": i}))
+                let mut out = json!({"index": i});
+                if refill && let Some(id) = s.active() {
+                    merge_fill(&mut out, s.fill_spot(id, i).to_json(s));
+                }
+                Ok(out)
             }
         ),
         cmd!(
@@ -1126,6 +1142,13 @@ fn spots_edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut Vec<Spo
     let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
     f(&mut d.spots)?;
     s.set_develop(id, d, label)
+}
+
+/// Copy the keys of `fill` (a [`crate::fill::FillOutcome::to_json`]) into `out`.
+fn merge_fill(out: &mut Value, fill: Value) {
+    if let (Some(o), Value::Object(f)) = (out.as_object_mut(), fill) {
+        o.extend(f);
+    }
 }
 
 /// An automatic source for `spot` on photo `id` (a small proxy of the photo, framed by `d`).

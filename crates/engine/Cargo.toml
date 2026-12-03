@@ -32,6 +32,9 @@ lightcraft-denoise = { workspace = true, optional = true }
 lightcraft-meta = { workspace = true }
 lightcraft-lensdb = { workspace = true }
 lightcraft-faces = { workspace = true }
+lightcraft-fill = { workspace = true }
+# the membrane a stored fill is a ratio to (as the renderer solves it)
+lightcraft-inpaint = { workspace = true }
 miniz_oxide = { workspace = true }
 craft-zip = { workspace = true }
 lightcraft-merge = { workspace = true }
