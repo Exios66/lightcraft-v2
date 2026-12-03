@@ -279,3 +279,222 @@ fn moving_a_sneaky_erase_spot_refills_it() {
     s.execute("spot.update", &json!({"index": 0, "move": [-0.2, -0.2]})).unwrap();
     assert!(inside(spots(&s)[0].fill.clone().unwrap().rect));
 }
+
+/// Wait for the fill worker, then apply what it made.
+fn settle(s: &mut Session) -> crate::segment::Polled {
+    let mut polled = crate::segment::Polled::default();
+    for _ in 0..3000 {
+        let p = s.fill_poll();
+        polled.changed |= p.changed;
+        polled.messages.extend(p.messages);
+        if !s.filler.busy() {
+            let p = s.fill_poll();
+            polled.changed |= p.changed;
+            polled.messages.extend(p.messages);
+            return polled;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("the fill worker did not finish");
+}
+
+fn background() -> Session {
+    let mut s = with_stripes();
+    s.filler.background = true;
+    s
+}
+
+#[test]
+fn queued_fills_apply_on_poll() {
+    let mut s = background();
+    let r = s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    assert_eq!(r["fill"], "queued", "{r}");
+    assert!(spots(&s)[0].fill.is_none(), "the spot is pushed unfilled");
+    let polled = settle(&mut s);
+    assert!(polled.changed);
+    assert!(polled.messages.is_empty(), "{:?}", polled.messages);
+    assert_eq!(spots(&s)[0].fill.as_ref().map(|f| f.model.as_str()), Some("stripes"));
+    // the fill is one more history step, and undoing it leaves the stroke
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert_eq!(spots(&s).len(), 1);
+    assert!(spots(&s)[0].fill.is_none());
+}
+
+#[test]
+fn a_late_fill_for_a_deleted_spot_is_dropped() {
+    let mut s = background();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    s.execute("spot.delete", &json!({"index": 0})).unwrap();
+    s.execute("spot.add", &json!({"mode": "heal", "points": [[0.2, 0.2]], "size": 0.03})).unwrap();
+    let before = s.develop_of(s.active().unwrap()).unwrap();
+    let polled = settle(&mut s);
+    assert!(!polled.changed);
+    let after = s.develop_of(s.active().unwrap()).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, &after), "the poll wrote to the photo");
+    assert!(spots(&s)[0].fill.is_none());
+}
+
+#[test]
+fn a_fill_for_a_moved_spot_is_dropped_and_the_new_one_applies() {
+    let mut s = background();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    s.execute("spot.update", &json!({"index": 0, "move": [-0.2, -0.2]})).unwrap();
+    settle(&mut s);
+    let r = spots(&s)[0].fill.clone().expect("the moved stroke is filled").rect;
+    assert!(r[0] <= 0.3 && r[2] >= 0.3, "{r:?}");
+}
+
+#[test]
+fn model_commands_without_the_model() {
+    let dir = std::env::temp_dir().join(format!("lc-fill-engine-cmds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::with_demo();
+    s.filler.dir = Some(dir.clone());
+    let st = s.execute("fill.model.status", &json!({})).unwrap();
+    assert_eq!(st["installed"], false, "{st}");
+    assert_eq!(st["dir"], json!(dir.display().to_string()), "{st}");
+    assert_eq!(st["download"]["running"], false, "{st}");
+    assert!(st["sizeBytes"].as_u64().unwrap() > 0 && st["mirrors"].as_u64().unwrap() > 0, "{st}");
+    let e = s.execute("fill.model.download", &json!({})).unwrap_err();
+    let text = e.to_string();
+    assert!(text.contains("MIT") && text.contains("https://"), "{text}");
+    let c = s.execute("fill.model.cancel", &json!({})).unwrap();
+    assert_eq!(c["cancelled"], false);
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let e = s.execute("spot.refill", &json!({"index": 0})).unwrap_err();
+    assert_eq!(e.kind(), ErrorKind::ModelMissing(AiModel::FillModel), "{e}");
+}
+
+#[test]
+fn refill_makes_a_new_fill_in_one_step() {
+    let mut s = with_stripes();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let r = s.execute("spot.refill", &json!({"index": 0})).unwrap();
+    assert_eq!((r["index"].as_u64(), r["fill"].as_str()), (Some(0), Some("filled")), "{r}");
+    assert!(spots(&s)[0].fill.is_some());
+    s.execute("edit.undo", &json!({})).unwrap();
+    assert!(spots(&s)[0].fill.is_some(), "one undo took back the refill only");
+    s.execute("spot.add", &json!({"mode": "heal", "points": [[0.2, 0.2]], "size": 0.03})).unwrap();
+    assert!(s.execute("spot.refill", &json!({"index": 1})).is_err(), "only Sneaky Erase spots are refilled");
+}
+
+#[test]
+fn a_sync_from_a_photo_with_a_sneaky_erase_spot_reports_the_fills() {
+    let mut s = with_stripes();
+    let a = s.active().unwrap();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let b = s.catalog.photos().map(|p| p.id).find(|id| *id != a).unwrap();
+    s.selection = crate::Selection { ids: vec![a, b], active: Some(a) };
+    let r = s.execute("develop.sync", &json!({"groups": ["spots"]})).unwrap();
+    assert!(s.develop_of(b).unwrap().spots[0].fill.is_some(), "the target's spot is filled");
+    assert_eq!(r["fills"]["filled"], 1, "{r}");
+}
+
+#[test]
+fn a_sync_without_the_model_says_so() {
+    let dir = std::env::temp_dir().join(format!("lc-fill-engine-sync-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = with_stripes();
+    let a = s.active().unwrap();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    s.filler = Filler::default();
+    s.filler.dir = Some(dir);
+    let b = s.catalog.photos().map(|p| p.id).find(|id| *id != a).unwrap();
+    s.selection = crate::Selection { ids: vec![a, b], active: Some(a) };
+    let r = s.execute("develop.sync", &json!({"groups": ["spots"]})).unwrap();
+    assert_eq!(r["fills"]["modelMissing"], 1, "{r}");
+    assert!(r["fills"]["message"].as_str().is_some_and(|m| !m.is_empty()), "{r}");
+}
+
+/// A model that fails with a message, and counts its calls.
+struct Broken(std::sync::atomic::AtomicUsize);
+
+impl Inpaint for Broken {
+    fn id(&self) -> &str {
+        "broken"
+    }
+
+    fn inpaint(&self, _: &[[f32; 3]], _: &[bool], _: usize, _: usize) -> Result<Vec<[f32; 3]>, Error> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(Error::Model("the weights are corrupt".into()))
+    }
+}
+
+#[test]
+fn a_model_error_reaches_the_command_result() {
+    let mut s = Session::with_demo();
+    s.filler.set_model_for_tests(Arc::new(Broken(Default::default())));
+    let r = s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    assert_eq!(r["fill"], "failed", "{r}");
+    assert!(r["message"].as_str().is_some_and(|m| m.contains("the weights are corrupt")), "{r}");
+    assert!(spots(&s)[0].fill.is_none());
+}
+
+#[test]
+fn a_model_error_in_the_background_reaches_the_poll() {
+    let mut s = Session::with_demo();
+    s.filler.set_model_for_tests(Arc::new(Broken(Default::default())));
+    s.filler.background = true;
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let polled = settle(&mut s);
+    assert!(polled.messages.iter().any(|m| m.contains("the weights are corrupt")), "{:?}", polled.messages);
+    assert!(spots(&s)[0].fill.is_none());
+}
+
+/// A fill whose data is `len` bytes (not a real grid: only its size counts against the budget).
+fn padding(len: usize) -> lightcraft_develop::StoredFill {
+    lightcraft_develop::StoredFill { model: "pad".into(), rect: [0.0, 0.0, 0.1, 0.1], w: 1, h: 1, data: "A".repeat(len), grid: None }
+}
+
+#[test]
+fn a_photo_whose_fill_budget_is_spent_refuses_another_fill() {
+    let budget = lightcraft_develop::MAX_STORED_FILL_BYTES;
+    // spent exactly: refused before the model runs
+    let mut s = Session::with_demo();
+    let model = Arc::new(Broken(Default::default()));
+    s.filler.set_model_for_tests(model.clone());
+    let id = s.active().unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.spots.push(lightcraft_develop::Spot {
+        mode: lightcraft_develop::SpotMode::SneakyErase,
+        points: vec![lightcraft_geom::Point::new(0.1, 0.1)],
+        fill: Some(padding(budget)),
+        ..Default::default()
+    });
+    s.set_develop(id, d, "seed").unwrap();
+    let r = s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    assert_eq!(r["fill"], "failed", "{r}");
+    assert!(r["message"].as_str().is_some_and(|m| m.contains("too many Sneaky Erase areas")), "{r}");
+    assert!(spots(&s)[1].fill.is_none());
+    assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 0, "the model ran for a fill that cannot be kept");
+
+    // nearly spent: the new fill is made, found too big, and not stored
+    let mut s = with_stripes();
+    let id = s.active().unwrap();
+    let mut d = (*s.develop_of(id).unwrap()).clone();
+    d.spots.push(lightcraft_develop::Spot {
+        mode: lightcraft_develop::SpotMode::SneakyErase,
+        points: vec![lightcraft_geom::Point::new(0.1, 0.1)],
+        fill: Some(padding(budget - 4)),
+        ..Default::default()
+    });
+    s.set_develop(id, d, "seed").unwrap();
+    let r = s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    assert_eq!(r["fill"], "failed", "{r}");
+    assert!(r["message"].as_str().is_some_and(|m| m.contains("too many Sneaky Erase areas")), "{r}");
+    assert!(spots(&s)[1].fill.is_none());
+}
+
+#[test]
+fn setting_the_mode_it_already_has_keeps_the_fill() {
+    let mut s = with_stripes();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let fill = spots(&s)[0].fill.clone().unwrap();
+    // a model that would make a different fill, if it were asked
+    s.filler.set_model_for_tests(Arc::new(Broken(Default::default())));
+    let r = s.execute("spot.update", &json!({"index": 0, "mode": "sneakyErase", "opacity": 80})).unwrap();
+    assert!(r.get("fill").is_none(), "{r}");
+    assert_eq!(spots(&s)[0].fill, Some(fill));
+}

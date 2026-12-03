@@ -1162,8 +1162,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 s.commit("Paste from Previous", Op::Batch { ops })?;
-                s.fill_pending(&ids);
-                Ok(json!({"changed": n, "from": prev.0}))
+                let fills = s.fill_pending(&ids);
+                let mut out = json!({"changed": n, "from": prev.0});
+                fills.merge_into(&mut out);
+                Ok(out)
             }
         ),
         cmd!(
@@ -1190,8 +1192,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 s.commit("Paste Settings", Op::Batch { ops })?;
-                s.fill_pending(&ids);
-                Ok(json!({"changed": n}))
+                let fills = s.fill_pending(&ids);
+                let mut out = json!({"changed": n});
+                fills.merge_into(&mut out);
+                Ok(out)
             }
         ),
         cmd!(
@@ -1216,8 +1220,10 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 s.commit("Sync Settings", Op::Batch { ops })?;
-                s.fill_pending(&targets);
-                Ok(json!({"changed": n}))
+                let fills = s.fill_pending(&targets);
+                let mut out = json!({"changed": n});
+                fills.merge_into(&mut out);
+                Ok(out)
             }
         ),
         cmd!(
@@ -1346,8 +1352,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
                 .collect::<Vec<_>>();
             s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
-            s.fill_pending(&ids);
-            ok()
+            let mut out = Value::Null;
+            s.fill_pending(&ids).merge_into(&mut out);
+            Ok(out)
         }),
         cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup]}", has_active, |s, p| {
             let c = "preset.create";

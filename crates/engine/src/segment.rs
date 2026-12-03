@@ -118,6 +118,21 @@ pub struct DownloadStatus {
     pub finished: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl From<crate::download::Status> for DownloadStatus {
+    fn from(s: crate::download::Status) -> Self {
+        DownloadStatus {
+            running: s.running,
+            done: s.done,
+            total: s.total,
+            file: s.file,
+            error: s.error,
+            cancelled: s.cancelled,
+            finished: s.finished,
+        }
+    }
+}
+
 /// The model (on its worker thread), the download, and AI mask requests in flight.
 pub struct Segmenter {
     /// Where the `facebook/sam3` files live (set by the app; `None`: no AI masks).
@@ -218,16 +233,7 @@ impl Segmenter {
     pub fn download_status(&self) -> DownloadStatus {
         #[cfg(feature = "sam")]
         {
-            let s = self.download.status();
-            DownloadStatus {
-                running: s.running,
-                done: s.done,
-                total: s.total,
-                file: s.file,
-                error: s.error,
-                cancelled: s.cancelled,
-                finished: s.finished,
-            }
+            self.download.status().into()
         }
         #[cfg(not(feature = "sam"))]
         DownloadStatus::default()

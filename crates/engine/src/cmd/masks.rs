@@ -982,11 +982,11 @@ pub fn specs() -> Vec<CommandSpec> {
                     Some(m) => Some(serde_json::from_value(m.clone()).map_err(|e| bad(c, e.to_string()))?),
                     None => None,
                 };
-                // moving or resizing the stroke, or changing its mode, makes the stored fill stale
-                let restroke = p.get("move").is_some() || p.get("size").is_some() || p.get("mode").is_some();
-                let mut refill = false;
                 let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
                 let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                // moving or resizing the stroke, or changing its mode, makes the stored fill stale
+                let restroke = p.get("move").is_some() || p.get("size").is_some() || mode.is_some_and(|m| m != d.spots[i].mode);
+                let mut refill = false;
                 let mut edit = |spots: &mut Vec<Spot>| -> Result<()> {
                     let sp = &mut spots[i];
                     if restroke {
@@ -1145,7 +1145,7 @@ fn spots_len(s: &Session) -> usize {
 }
 
 /// `index` from the params, else the selected spot.
-fn spot_index(s: &Session, p: &Value, c: &str) -> Result<usize> {
+pub(super) fn spot_index(s: &Session, p: &Value, c: &str) -> Result<usize> {
     let i = optional_index(p, "index", c)?.or(s.active_spot).ok_or_else(|| bad(c, "no spot selected (give `index`)"))?;
     if i >= spots_len(s) {
         return Err(bad(c, "no such spot"));
