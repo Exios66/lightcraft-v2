@@ -112,8 +112,9 @@ membrane fill the boundary implies) and re-solving the membrane at render time m
 re-tints with the photo, and only the structure is frozen. *(Builder may revisit if it measures
 worse; the requirement is "stays consistent after upstream edits".)*
 
-Mode: a new **`SpotMode::Rebuild`** *(name is my placeholder, see Open items)* — "remove with the
-fill model". It renders from `fill` when present, and falls back to classical `Fill` behaviour when
+Mode: a new **`SpotMode::SneakyErase`**, shown as **Sneaky Erase** (her name for the feature) and
+serialized as `"sneakyErase"` (explicit serde rename; the enum's other modes stay lowercase) —
+"remove with the fill model". It renders from `fill` when present, and falls back to classical `Fill` behaviour when
 `fill` is absent (e.g. a sidecar written by a machine that never ran the model) — with a visible
 "not yet filled" state on the spot.
 
@@ -139,7 +140,7 @@ number of spots with stored fills; add the inputs to the crash sweeps.
 
 ### 3. Selection
 
-- **Brush / click-circle:** existing Remove gestures; switching mode to *Rebuild* uses the model.
+- **Brush / click-circle:** existing Remove gestures; switching mode to *Sneaky Erase* uses the model.
 - **Object click:** reuse SAM 3 point prompts (`Sam3::segment_clicks`) inside the Remove tool;
   the resulting `SegMask`, slightly dilated (edges, shadows — amount tuned), becomes `shape`.
 - **Phrase:** reuse `Sam3::segment_text`; every instance found becomes one spot (she can delete
@@ -149,14 +150,14 @@ number of spots with stored fills; add the inputs to the crash sweeps.
 
 ### 4. Burst batch
 
-- Command `spot.removeEverywhere { photos, phrase, model }` *(name placeholder)*: for each photo,
-  run phrase selection, add *Rebuild* spots, run fills. One activity-stack task with progress and
+- Command `spot.sneakyEraseAll { photos, phrase, model }`, shown as **Sneaky Erase in Selected Photos**: for each photo,
+  run phrase selection, add *Sneaky Erase* spots, run fills. One activity-stack task with progress and
   cancel (`docs/background-tasks.md`); one undo step per photo; a result listing per photo what was
   found and removed, and which photos found nothing.
 
 ### 5. Commands, UI, accessibility
 
-- Engine commands: `spot.add` gains `mode: "rebuild"`, `shape`, `model`; `spot.refill` re-runs a
+- Engine commands: `spot.add` gains `mode: "sneakyErase"`, `shape`, `model`; `spot.refill` re-runs a
   spot (new seed / other model); `fill.model.status` / `fill.model.download` mirror
   `segment.model.*`; plus §4's batch command. Errors use `ErrorKind::ModelMissing`.
 - Remove panel: mode row gains the new mode; a model chooser (Auto / Fast / Large area); "Select
@@ -190,9 +191,9 @@ A fixed benchmark so changes can be kept or discarded on evidence:
 
 ## Build order (each a reviewable step)
 
-1. `Spot.shape` + `Spot.fill` + `SpotMode::Rebuild` data model and rendering from stored data
+1. `Spot.shape` + `Spot.fill` + `SpotMode::SneakyErase` data model and rendering from stored data
    (with a fake "model" in tests). No model yet.
-2. MI-GAN port + download + worker + `spot.add mode: rebuild` (brush path end-to-end).
+2. MI-GAN port + download + worker + `spot.add mode: sneakyErase` (brush path end-to-end).
 3. Benchmark harness (§6) and first tuning pass (detail recovery).
 4. LaMa port + Auto choice — **only once its weights licence is settled** (see *Licences*).
 5. Object click and phrase selection inside Remove.
@@ -242,7 +243,7 @@ Settled by the author (marked as such so they can be overridden):
   "not yet filled" and, if the model is installed, is re-filled there as a background task (the same
   machinery as the burst batch). It never shows another photo's pixels.
 - **CLI and MCP (author's call):** both enable the fill feature (MI-GAN is ~30 MB of weights and a
-  small amount of code), so `spot.add mode: rebuild` works headless. SAM's wiring is unchanged.
+  small amount of code), so `spot.add mode: sneakyErase` works headless. SAM's wiring is unchanged.
 - **Browser (author's call):** the web build renders stored fills; running the model in the
   browser is out of scope for now.
 - **Where code lives (author's call):** `crates/fill` and any guided-PatchMatch changes stay in this
@@ -253,8 +254,8 @@ Settled by the author (marked as such so they can be overridden):
 
 ## Open items
 
-- **Feature and mode names** (rule 22: our own words). Placeholders above: *Rebuild*, *Remove
-  everywhere*. Her preference matters here.
+- ~~Feature and mode names~~ — settled: **Sneaky Erase** (operator's choice; our own words, rule 22). The
+  batch is *Sneaky Erase in Selected Photos* (author's call).
 - The LaMa weights licence (asked of the authors; see *Licences*).
 - **Benchmark photos (operator: decide later).** The tuning loop starts on our own or permissively
   licensed photos; whether some of her photos are used privately is revisited once the first
