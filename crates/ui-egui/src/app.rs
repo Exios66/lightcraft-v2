@@ -313,6 +313,8 @@ impl LightcraftApp {
                 }
             }
             Ok(v) if id == "faces.detect" => self.ui.status = detect_summary(v),
+            // Sneaky Erase spots a paste, sync or preset brought: a missing model or a failed fill is said
+            Ok(v) if matches!(id, "develop.paste" | "develop.pastePrevious" | "develop.sync" | "preset.apply") => self.after_fills(v),
             Ok(v) if id == "faces.renamePerson" => {
                 let to = v["to"].as_str().unwrap_or("").to_string();
                 let from = params.get("from").and_then(Value::as_str).unwrap_or("");
@@ -641,25 +643,40 @@ impl LightcraftApp {
     /// What a `spot.add` or `spot.refill` result asks of the user: no model offers the download
     /// (the spot stays, drawn as Content-Aware fill), a failed fill says why.
     pub fn after_fill(&mut self, ctx: &egui::Context, result: Result<Value, CommandError>) {
-        let missing = || crate::i18n::tr("Sneaky Erase model not installed: used Content-Aware fill").to_string();
         match result {
             Ok(r) => match r.get("fill").and_then(Value::as_str) {
-                Some("modelMissing") => {
-                    self.offer_fill_download();
-                    self.toast(ctx, missing());
-                }
-                Some("failed") => {
-                    let why = r.get("message").and_then(Value::as_str).unwrap_or("the fill failed").to_string();
-                    self.toast_error(ctx, why);
-                }
+                Some("modelMissing") => self.fill_model_missing(),
+                Some("failed") => self.fill_failed(r.get("message").and_then(Value::as_str)),
                 _ => {}
             },
-            Err(e) if e.kind == ErrorKind::ModelMissing(AiModel::FillModel) => {
-                self.offer_fill_download();
-                self.toast(ctx, missing());
-            }
+            Err(e) if e.kind == ErrorKind::ModelMissing(AiModel::FillModel) => self.fill_model_missing(),
             Err(e) => self.toast_error(ctx, e.message),
         }
+    }
+
+    /// What the `fills` summary of a paste, sync or preset (`out`, its result) asks of the user, as
+    /// [`LightcraftApp::after_fill`] for one stroke.
+    fn after_fills(&mut self, out: &Value) {
+        let Some(fills) = out.get("fills") else { return };
+        let count = |key: &str| fills.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if count("modelMissing") > 0 {
+            self.fill_model_missing();
+        } else if count("failed") > 0 {
+            self.fill_failed(fills.get("message").and_then(Value::as_str));
+        }
+    }
+
+    /// A Sneaky Erase fill could not be made for want of the model: offer it and say so.
+    fn fill_model_missing(&mut self) {
+        self.offer_fill_download();
+        let now = self.tick_now();
+        self.ui.toast = Some((crate::i18n::tr("Sneaky Erase model not installed: used Content-Aware fill").to_string(), now + TOAST_SECONDS, None));
+    }
+
+    /// A Sneaky Erase fill failed: say why (as [`LightcraftApp::toast_error`]).
+    fn fill_failed(&mut self, why: Option<&str>) {
+        let now = self.tick_now();
+        self.ui.toast = Some((why.unwrap_or("the fill failed").to_string(), now + 6.0, None));
     }
 
     /// Open the dialog offering the Sneaky Erase download (never downloads by itself).

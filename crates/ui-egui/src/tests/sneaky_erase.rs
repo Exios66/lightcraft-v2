@@ -40,3 +40,26 @@ fn a_missing_model_offers_the_download() {
     assert!(matches!(h.app.ui.dialog, Some(Dialog::FillModel { .. })), "{:?}", h.app.ui.dialog);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A sync that brings Sneaky Erase spots to a photo while the model is missing offers the download,
+/// as a stroke does.
+#[test]
+fn a_sync_without_the_model_offers_the_download() {
+    let dir = std::env::temp_dir().join(format!("lc-sneaky-sync-empty-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    app.session.filler.dir = Some(dir.clone());
+    let a = app.session.active().expect("active photo");
+    let b = app.session.catalog.photos().map(|p| p.id).find(|id| *id != a).expect("a second photo");
+    // the stroke was made earlier, straight on the session (no dialog yet)
+    app.session.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    app.session.execute("library.select", &json!({"ids": [a.0, b.0], "active": a.0})).unwrap();
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    h.step();
+    assert!(h.app.ui.dialog.is_none());
+    let r = h.request("engine.execute", json!({"command": "develop.sync", "params": {"groups": ["spots"]}}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert!(matches!(h.app.ui.dialog, Some(Dialog::FillModel { .. })), "{:?}", h.app.ui.dialog);
+    let _ = std::fs::remove_dir_all(dir);
+}
