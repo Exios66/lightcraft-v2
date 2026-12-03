@@ -642,3 +642,40 @@ fn a_paste_or_sync_that_carries_no_spots_makes_no_fills() {
     assert!(r.get("fills").is_none(), "{r}");
     assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 0, "a command that wrote no spots ran the model");
 }
+
+/// A model that gives back the image it was given (the hole keeps what was there).
+struct Echo;
+
+impl Inpaint for Echo {
+    fn id(&self) -> &str {
+        "echo"
+    }
+
+    fn inpaint(&self, rgb: &[[f32; 3]], _: &[bool], _: usize, _: usize) -> Result<Vec<[f32; 3]>, Error> {
+        Ok(rgb.to_vec())
+    }
+}
+
+/// The stored log ratios (stops) of an Echo fill over a stroke on a scene that is `level` everywhere.
+fn uniform_scene_stops(level: f32) -> Vec<[f32; 3]> {
+    use lightcraft_pipeline::{SpotStage, geometry::Frame};
+    let (w, h) = (240, 160);
+    let frame = Frame::new(w, h, &lightcraft_develop::DevelopSettings::default(), false);
+    let stage = SpotStage { img: lightcraft_raster::Rgb32f::filled(w, h, [level; 3]), ppl: frame.px_per_long(w), frame };
+    let spot = lightcraft_develop::Spot {
+        mode: lightcraft_develop::SpotMode::SneakyErase,
+        points: vec![lightcraft_geom::Point::new(0.5, 0.5)],
+        size: 0.05,
+        ..Default::default()
+    };
+    crate::fill::make_fill(&Echo, &stage, &spot, 1.0).unwrap().log_ratio().unwrap()
+}
+
+#[test]
+fn a_fill_on_bright_surroundings_is_as_bright_as_its_ring() {
+    for level in [1.5, 0.2] {
+        let worst = uniform_scene_stops(level).iter().flatten().fold(0.0f32, |m, v| m.max(v.abs()));
+        // (within a few percent: 2^0.05 ≈ 1.035)
+        assert!(worst < 0.05, "on a scene at {level} the fill is {worst} stops off its surroundings");
+    }
+}

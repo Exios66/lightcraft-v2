@@ -285,6 +285,17 @@ fn dilate(mask: &[bool], w: usize, h: usize, n: usize) -> Vec<bool> {
     pass(&pass(mask, true), false)
 }
 
+/// A high percentile of `values` (the brightest few are left out, so one specular glint does not
+/// darken everything the model sees); 0 when there are none.
+fn crop_peak(values: impl Iterator<Item = f32>) -> f32 {
+    let mut v: Vec<f32> = values.filter(|v| v.is_finite()).collect();
+    if v.is_empty() {
+        return 0.0;
+    }
+    let k = (v.len() - 1) * 99 / 100;
+    *v.select_nth_unstable_by(k, f32::total_cmp).1
+}
+
 /// What the model makes of `spot`'s hole in `stage` (the photo with the spots before it applied),
 /// as a ratio to the membrane fill the renderer solves over the same hole. `display_gain` is
 /// `2^exposure`: the model sees the picture as it will be shown. Why not, when the spot has no hole
@@ -320,7 +331,12 @@ pub(crate) fn make_fill(model: &dyn Inpaint, stage: &SpotStage, spot: &Spot, dis
     let hole: Vec<bool> = (0..cw * ch).map(|i| in_hole(cx0 + i % cw, cy0 + i / cw)).collect();
     let unknown = dilate(&hole, cw, ch, HOLE_DILATE);
     let known: Vec<bool> = unknown.iter().map(|u| !u).collect();
-    let rgb: Vec<[f32; 3]> = (0..cw * ch).map(|i| img.get(cx0 + i % cw, cy0 + i / cw).map(|v| linear_to_srgb((v * gain).clamp(0.0, 1.0)))).collect();
+    // The model takes display values up to white. Surroundings brighter than that (a highlight, a
+    // bright sky) are scaled down by `norm` first and its output scaled back up, so the fill is as
+    // bright as its ring instead of clipped to white.
+    let pixel = |i: usize| img.get(cx0 + i % cw, cy0 + i / cw).map(|v| v * gain);
+    let norm = crop_peak((0..cw * ch).filter(|i| known[*i]).map(|i| pixel(i).into_iter().fold(0.0, f32::max))).max(1.0);
+    let rgb: Vec<[f32; 3]> = (0..cw * ch).map(|i| pixel(i).map(|v| linear_to_srgb((v / norm).clamp(0.0, 1.0)))).collect();
     let out = model.inpaint(&rgb, &known, cw, ch).map_err(|e| {
         log::warn!("Sneaky Erase: the model failed: {e}");
         format!("The Sneaky Erase model failed: {e}")
@@ -343,7 +359,7 @@ pub(crate) fn make_fill(model: &dyn Inpaint, stage: &SpotStage, spot: &Spot, dis
             let o = out[(y - cy0) * cw + (x - cx0)];
             let m = (y - by) * bw + (x - bx);
             ratio.push(std::array::from_fn(|c| {
-                let lin = srgb_to_linear(o[c].clamp(0.0, 1.0)) / gain;
+                let lin = srgb_to_linear(o[c].clamp(0.0, 1.0)) * norm / gain;
                 ((lin + EPS) / (membrane[m * 3 + c] + EPS)).log2()
             }));
         }
