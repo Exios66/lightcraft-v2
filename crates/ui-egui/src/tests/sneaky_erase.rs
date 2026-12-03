@@ -91,3 +91,33 @@ fn try_again_is_offered_for_an_unfilled_spot_only() {
     let damaged = lightcraft_develop::StoredFill { data: "!!".into(), ..good };
     assert!(with_fill(&mut h, Some(damaged)), "a spot whose fill does not decode offers Try Again");
 }
+
+/// When the model's download ends with it installed, the strokes made without it are filled.
+#[test]
+fn installing_the_model_fills_the_strokes_made_without_it() {
+    let dir = std::env::temp_dir().join(format!("lc-sneaky-install-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    app.session.filler.dir = Some(dir.clone());
+    let r = app.session.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    assert_eq!(r["fill"], "modelMissing", "{r}");
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    h.step();
+    // a download started here has ended with the weights in place (a stand-in file: the worker
+    // finds it is not a model and says so, which shows the stroke was taken up)
+    std::fs::write(dir.join("migan.onnx"), b"not a model").unwrap();
+    h.app.ui.fill_downloading = true;
+    h.step();
+    for _ in 0..500 {
+        h.step();
+        if !h.app.session.filler.busy() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    h.step();
+    let toast = h.app.ui.toast.as_ref().map(|t| t.0.clone()).unwrap_or_default();
+    assert!(toast.contains("Sneaky Erase model:"), "the stroke made without the model was not filled: {toast:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

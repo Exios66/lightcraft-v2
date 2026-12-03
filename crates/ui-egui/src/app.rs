@@ -637,6 +637,14 @@ impl LightcraftApp {
                     None => {}
                 }
             }
+            // the strokes made on this photo while the model was missing get their fill now
+            if self.session.filler.installed()
+                && let Some(id) = self.session.active()
+            {
+                let mut out = Value::Null;
+                self.session.fill_pending(&[id]).merge_into(&mut out);
+                self.after_fills(&out);
+            }
         }
     }
 
