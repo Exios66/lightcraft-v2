@@ -1162,6 +1162,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 s.commit("Paste from Previous", Op::Batch { ops })?;
+                s.fill_pending(&ids);
                 Ok(json!({"changed": n, "from": prev.0}))
             }
         ),
@@ -1189,6 +1190,7 @@ pub fn specs() -> Vec<CommandSpec> {
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 s.commit("Paste Settings", Op::Batch { ops })?;
+                s.fill_pending(&ids);
                 Ok(json!({"changed": n}))
             }
         ),
@@ -1205,17 +1207,16 @@ pub fn specs() -> Vec<CommandSpec> {
                 let groups = groups_param(p, c)?.unwrap_or_else(SettingsGroup::default_copy);
                 let d = s.develop_of(id).unwrap_or_default();
                 let partial = lightcraft_develop::extract_groups(&d, &groups);
-                let ops = s
-                    .selection
-                    .ids
-                    .clone()
-                    .into_iter()
-                    .filter(|x| *x != id)
+                let targets: Vec<PhotoId> = s.selection.ids.iter().copied().filter(|x| *x != id).collect();
+                let ops = targets
+                    .iter()
+                    .copied()
                     .filter_map(|x| s.develop_of(x).map(|d| (x, d)))
                     .filter_map(|(x, dd)| s.develop_op(x, lightcraft_develop::apply_partial(&dd, &partial, 1.0), "Sync Settings"))
                     .collect::<Vec<_>>();
                 let n = ops.len();
                 s.commit("Sync Settings", Op::Batch { ops })?;
+                s.fill_pending(&targets);
                 Ok(json!({"changed": n}))
             }
         ),
@@ -1345,6 +1346,7 @@ pub fn specs() -> Vec<CommandSpec> {
                 })
                 .collect::<Vec<_>>();
             s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
+            s.fill_pending(&ids);
             ok()
         }),
         cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup]}", has_active, |s, p| {

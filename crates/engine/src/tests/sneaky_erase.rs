@@ -252,3 +252,30 @@ fn a_stored_fill_reproduces_the_model_on_a_mirrored_photo() {
     let r = band_correlation(|d| d.crop.flip_h = true);
     assert!(r > 0.8, "the rendered hole follows the model's bands: r = {r:.3}");
 }
+
+#[test]
+fn pasted_sneaky_erase_spots_are_filled_for_their_new_photo() {
+    let mut s = with_stripes();
+    let a = s.active().unwrap();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let from_a = spots(&s)[0].fill.clone().unwrap();
+    s.execute("develop.copy", &json!({"groups": ["spots"]})).unwrap();
+    let b = s.catalog.photos().map(|p| p.id).find(|id| *id != a).unwrap();
+    s.selection = crate::Selection::single(b);
+    s.execute("develop.paste", &json!({})).unwrap();
+    let sp = &s.develop_of(b).unwrap().spots;
+    assert_eq!(sp.len(), 1);
+    let on_b = sp[0].fill.clone().expect("the pasted spot is filled");
+    assert_ne!(on_b, from_a, "B's fill comes from B's pixels");
+}
+
+#[test]
+fn moving_a_sneaky_erase_spot_refills_it() {
+    let mut s = with_stripes();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let old = spots(&s)[0].fill.clone().unwrap().rect;
+    let inside = |r: [f64; 4]| r[0] <= 0.3 && r[1] <= 0.3 && r[2] >= 0.3 && r[3] >= 0.3;
+    assert!(!inside(old));
+    s.execute("spot.update", &json!({"index": 0, "move": [-0.2, -0.2]})).unwrap();
+    assert!(inside(spots(&s)[0].fill.clone().unwrap().rect));
+}

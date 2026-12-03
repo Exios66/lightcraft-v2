@@ -296,6 +296,20 @@ impl Session {
         }
     }
 
+    /// Fill every Sneaky Erase spot that has no fill yet on each of `ids` (the photos a paste, sync
+    /// or preset just wrote to: copied spots never carry the source photo's fill). Photos and
+    /// spots that need nothing are skipped; a missing model leaves the spots rendering as Fill.
+    pub fn fill_pending(&mut self, ids: &[PhotoId]) {
+        for id in ids {
+            let Some(dd) = self.develop_of(*id) else { continue };
+            let pending: Vec<usize> =
+                dd.spots.iter().enumerate().filter(|(_, sp)| sp.mode == SpotMode::SneakyErase && sp.fill.is_none()).map(|(i, _)| i).collect();
+            for i in pending {
+                self.fill_spot(*id, i);
+            }
+        }
+    }
+
     /// The model's fill for Sneaky Erase spot `index` of `dd` (the working settings of photo `id`,
     /// which need not be stored yet), without writing it: the commands that make the spot put it in
     /// before their one `set_develop`. The fill is `Some` exactly when the outcome is
