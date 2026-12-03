@@ -327,7 +327,7 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
         };
         crate::panels::edit::sub_title(ui, &crate::i18n::tr_format!("{mode} spot {} of {}", i + 1, d.spots.len(), mode = crate::i18n::tr(mode)));
         if sp.mode == lightcraft_develop::SpotMode::SneakyErase {
-            let status = if sp.fill.is_some() {
+            let status = if sp_filled {
                 "Filled by the Sneaky Erase model"
             } else if app.session.filler.busy() {
                 "Filling…"
