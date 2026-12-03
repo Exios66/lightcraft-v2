@@ -219,6 +219,37 @@ read).
 - Neither project says its training dataset restricts the weights. Whether Places365's terms reach
   trained weights is a legal question this document doesn't settle.
 
+## Decisions from the design review
+
+Settled by the author (marked as such so they can be overridden):
+
+- **Weights source (author's call):** MI-GAN downloads by default from its first author's own Hugging
+  Face repository (`andraniksargsyan/migan`, MIT), pinned by hash. No storytold hosting, so nothing
+  is published by us. That repository has ONNX files only, so `crates/fill` reads the weights out of
+  the ONNX graph's initializers with a small pure-Rust protobuf reader. The network itself is written
+  in candle; there is no ONNX runtime. User-set mirrors and a hand-filled model folder still work.
+- **SAM 3 stays as it is:** it has no default download (Hugging Face gates it per user). So the
+  brush / circle path must be complete without SAM 3. Object click, phrase and burst batch need SAM 3
+  set up by hand and say so when it isn't.
+- **Storage budget (author's call):** a stored fill is kept at **source resolution up to 1024 px a
+  side**. Her typical small spots fit, so they cost no extra render time. Larger spots store 1024 px
+  and rebuild fine detail at render time on the CPU (as Fill does today). Patches live in a shared
+  table like `SegMask` grids (snapshots, undo), with a per-photo cap (32 MB, tunable). Sidecars carry
+  them inline up to that cap; beyond it the sidecar's spot is "not yet filled".
+- **Copy / sync / presets (author's call):** a stored fill belongs to the photo it was computed on
+  (it records the photo's id and a digest of its input). Pasted onto another photo, the spot arrives
+  "not yet filled" and, if the model is installed, is re-filled there as a background task (the same
+  machinery as the burst batch). It never shows another photo's pixels.
+- **CLI and MCP (author's call):** both enable the fill feature (MI-GAN is ~30 MB of weights and a
+  small amount of code), so `spot.add mode: rebuild` works headless. SAM's wiring is unchanged.
+- **Browser (author's call):** the web build renders stored fills; running the model in the
+  browser is out of scope for now.
+- **Where code lives (author's call):** `crates/fill` and any guided-PatchMatch changes stay in this
+  repository on `jjb`. Session access covers only this repository, so a craft-libs move (rule 9)
+  is a later, separate step. PRs will say so.
+- **Instance separation:** phrase selection uses `Sam3::detect`'s separate instances (one spot
+  each), not the merged `segment_text` mask.
+
 ## Open items
 
 - **Feature and mode names** (rule 22: our own words). Placeholders above: *Rebuild*, *Remove
