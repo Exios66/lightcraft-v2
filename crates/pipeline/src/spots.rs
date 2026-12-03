@@ -11,7 +11,7 @@
 //!   Deterministic; the source offset is ignored.
 
 use lightcraft_develop::{Spot, SpotMode};
-use lightcraft_geom::Point;
+use lightcraft_geom::{Affine, Point};
 use lightcraft_raster::Rgb32f;
 
 use crate::geometry::Frame;
@@ -312,6 +312,9 @@ pub struct SpotLayout {
     /// Content-aware Fill: the stroke is rebuilt from the box around it (CPU only; the GPU
     /// renderer leaves photos with a Fill spot to the CPU).
     pub fill: bool,
+    /// Sneaky Erase with a stored fill that decodes: the hole is the surroundings' membrane fill
+    /// scaled by the stored per-channel ratio (CPU only, like `fill`).
+    pub sneaky: bool,
 }
 
 /// `spot`'s layout in a `w × h` output of `frame` (`ppl` = output pixels per long-edge unit);
@@ -328,8 +331,10 @@ pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Optio
         })
         .collect();
     pts.first()?;
-    let fill = spot.mode == SpotMode::Fill;
-    let offset = if fill {
+    let sneaky = spot.mode == SpotMode::SneakyErase && spot.fill.as_ref().is_some_and(|f| f.bounds().is_some() && f.log_ratio().is_some());
+    // an unfilled or undecodable Sneaky Erase spot renders as content-aware Fill
+    let fill = spot.mode == SpotMode::Fill || (spot.mode == SpotMode::SneakyErase && !sneaky);
+    let offset = if fill || sneaky {
         Some((0.0, 0.0))
     } else {
         spot.source_offset.map(|o| {
@@ -347,7 +352,7 @@ pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Optio
         y1 = y1.max(p.1 + r);
     }
     // content-aware fill reads the spot's surroundings (the window holds 2 radii around it)
-    let pad = if fill { 2.0 * r } else { r };
+    let pad = if fill || sneaky { 2.0 * r } else { r };
     let (bx0, by0) = (((x0 - pad).floor().max(0.0)) as usize, ((y0 - pad).floor().max(0.0)) as usize);
     let (bx1, by1) = (((x1 + pad).ceil() as usize).min(w), ((y1 + pad).ceil() as usize).min(h));
     if bx1 <= bx0 || by1 <= by0 {
@@ -366,6 +371,7 @@ pub fn layout(spot: &Spot, frame: &Frame, w: usize, h: usize, ppl: f64) -> Optio
         opacity: (spot.opacity / 100.0).clamp(0.0, 1.0) as f32,
         heal: matches!(spot.mode, SpotMode::Remove | SpotMode::Heal),
         fill,
+        sneaky,
     })
 }
 
@@ -383,11 +389,55 @@ fn fill_box(src: &mut [[f32; 3]], tgt: &[[f32; 3]], alpha: &[f32], bw: usize, bh
     }
 }
 
+/// Sneaky Erase: `src` becomes the membrane fill of the box's surroundings scaled by the stored
+/// log ratio (stops per channel), sampled bilinearly where each hole pixel's centre falls in
+/// `stored`'s rectangle (clamped to its edges; 0 outside it), so the fill follows whatever
+/// colour the pixels under it have now. `to_norm` maps output pixels to the spot's frame.
+fn sneaky_box(
+    src: &mut [[f32; 3]],
+    tgt: &[[f32; 3]],
+    alpha: &[f32],
+    (bx0, by0, bw, bh): (usize, usize, usize, usize),
+    stored: &lightcraft_develop::StoredFill,
+    to_norm: Affine,
+) {
+    let (Some(ratio), Some(rect)) = (stored.log_ratio(), stored.bounds()) else { return };
+    let (gw, gh) = (stored.w as usize, stored.h as usize);
+    let hole: Vec<bool> = alpha.iter().map(|a| *a > 0.0).collect();
+    let flat: Vec<f32> = tgt.iter().flatten().copied().collect();
+    let base = lightcraft_inpaint::membrane_fill(bw, bh, 3, &flat, &hole);
+    let (base, _) = base.as_chunks::<3>();
+    let at = |gx: usize, gy: usize| ratio[gy.min(gh - 1) * gw + gx.min(gw - 1)];
+    for y in 0..bh {
+        for x in 0..bw {
+            let i = y * bw + x;
+            let b = base.get(i).copied().unwrap_or(tgt[i]);
+            if !hole[i] {
+                src[i] = b;
+                continue;
+            }
+            let n = to_norm.apply(Point::new((bx0 + x) as f64 + 0.5, (by0 + y) as f64 + 0.5));
+            let (u, v) = ((n.x - rect[0]) / (rect[2] - rect[0]), (n.y - rect[1]) / (rect[3] - rect[1]));
+            let r = if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+                // grid cell centres at (i + 0.5) / n
+                let (fx, fy) = ((u * gw as f64 - 0.5).clamp(0.0, (gw - 1) as f64), (v * gh as f64 - 0.5).clamp(0.0, (gh - 1) as f64));
+                let (x0, y0) = (fx.floor() as usize, fy.floor() as usize);
+                let (tx, ty) = ((fx - x0 as f64) as f32, (fy - y0 as f64) as f32);
+                let (p00, p10, p01, p11) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+                std::array::from_fn(|c| (p00[c] * (1.0 - tx) + p10[c] * tx) * (1.0 - ty) + (p01[c] * (1.0 - tx) + p11[c] * tx) * ty)
+            } else {
+                [0.0; 3]
+            };
+            src[i] = std::array::from_fn(|c| (b[c] * r[c].exp2()).max(0.0));
+        }
+    }
+}
+
 /// Apply all spots to `img` (output resolution). `ppl` = output pixels per long-edge unit.
 pub fn apply(img: &mut Rgb32f, spots: &[Spot], frame: &Frame, ppl: f64) {
     let (w, h) = (img.width, img.height);
     for spot in spots {
-        let Some(SpotLayout { r, pts, offset, bx: bx0, by: by0, bw, bh, inner, opacity, heal, fill }) = layout(spot, frame, w, h, ppl) else {
+        let Some(SpotLayout { r, pts, offset, bx: bx0, by: by0, bw, bh, inner, opacity, heal, fill, sneaky }) = layout(spot, frame, w, h, ppl) else {
             continue;
         };
         let Some(&first) = pts.first() else { continue };
@@ -407,6 +457,8 @@ pub fn apply(img: &mut Rgb32f, spots: &[Spot], frame: &Frame, ppl: f64) {
         }
         if fill {
             fill_box(&mut src, &tgt, &alpha, bw, bh);
+        } else if sneaky && let Some(stored) = &spot.fill {
+            sneaky_box(&mut src, &tgt, &alpha, (bx0, by0, bw, bh), stored, frame.out_to_norm(w, h));
         }
         let low = if heal {
             // Tone correction from the spot's *surroundings* only: normalized convolution of
@@ -619,6 +671,171 @@ mod tests {
 
     fn spot_at(x: f64, y: f64, size: f64, offset: Option<Point>) -> Spot {
         Spot { points: vec![Point::new(x, y)], size, source_offset: offset, ..Default::default() }
+    }
+
+    /// A Sneaky Erase spot at `(x, y)` whose stored fill is a uniform `stops` ratio over the
+    /// box 1.5 radii around it (`aspect` = width / height of the image).
+    fn sneaky_spot(stops: f32, x: f64, y: f64, size: f64, aspect: f64) -> Spot {
+        let (dx, dy) = (size * 1.5, size * 1.5 * aspect);
+        let fill = lightcraft_develop::StoredFill::from_log_ratio("test@1", [x - dx, y - dy, x + dx, y + dy], 4, 4, &[[stops; 3]; 16]);
+        Spot { mode: SpotMode::SneakyErase, points: vec![Point::new(x, y)], size, feather: 0.0, fill: Some(fill), ..Default::default() }
+    }
+
+    fn mean_in(img: &Rgb32f, cx: f64, cy: f64, r0: f64, r1: f64) -> [f32; 3] {
+        let (mut acc, mut n) = ([0.0f32; 3], 0.0f32);
+        for y in 0..img.height {
+            for x in 0..img.width {
+                let d = (x as f64 + 0.5 - cx).hypot(y as f64 + 0.5 - cy);
+                if d >= r0 && d < r1 {
+                    let p = img.get(x, y);
+                    for c in 0..3 {
+                        acc[c] += p[c];
+                    }
+                    n += 1.0;
+                }
+            }
+        }
+        acc.map(|v| v / n.max(1.0))
+    }
+
+    #[test]
+    fn an_unfilled_sneaky_erase_spot_renders_like_fill() {
+        let (w, h) = (200, 160);
+        let frame = Frame::new(w, h, &DevelopSettings::default(), true);
+        let mut a = striped_with_blot(w, h, 8);
+        let mut b = a.clone();
+        let fill = fill_spot();
+        apply(&mut a, &[Spot { mode: SpotMode::SneakyErase, fill: None, ..fill.clone() }], &frame, frame.px_per_long(w));
+        apply(&mut b, &[fill], &frame, frame.px_per_long(w));
+        assert_eq!(a.data, b.data);
+    }
+
+    #[test]
+    fn a_stored_ratio_brightens_the_hole_relative_to_fill() {
+        let (w, h) = (200, 160);
+        let frame = Frame::new(w, h, &DevelopSettings::default(), true);
+        let ppl = frame.px_per_long(w);
+        let base = Rgb32f::from_fn(w, h, |x, y| [0.2 + x as f32 / 800.0, 0.3 + y as f32 / 800.0, 0.25]);
+        let spot = sneaky_spot(1.0, 0.5, 0.5, 0.06, w as f64 / h as f64);
+        let (mut sneaky, mut fill) = (base.clone(), base.clone());
+        apply(&mut sneaky, std::slice::from_ref(&spot), &frame, ppl);
+        apply(&mut fill, &[Spot { mode: SpotMode::Fill, fill: None, ..spot.clone() }], &frame, ppl);
+        let (s, f) = (mean_in(&sneaky, 100.0, 80.0, 0.0, 6.0), mean_in(&fill, 100.0, 80.0, 0.0, 6.0));
+        assert!((0..3).all(|c| s[c] > f[c] * 1.3), "{s:?} vs {f:?}");
+        // pixels outside the spot's box (radius 12 + pad 24 around the centre) are untouched
+        for y in 0..h {
+            for x in 0..w {
+                if (x as f32 + 0.5 - 100.0).abs() > 40.0 || (y as f32 + 0.5 - 80.0).abs() > 40.0 {
+                    assert_eq!(sneaky.get(x, y), base.get(x, y));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stored_fill_retints_with_white_balance() {
+        let (w, h) = (200, 160);
+        let frame = Frame::new(w, h, &DevelopSettings::default(), true);
+        let ppl = frame.px_per_long(w);
+        // a non-uniform ratio: a different number of stops per channel
+        let (x, y, size) = (0.5, 0.5, 0.06);
+        let (dx, dy) = (size * 1.5, size * 1.5 * w as f64 / h as f64);
+        let fill = lightcraft_develop::StoredFill::from_log_ratio("test@1", [x - dx, y - dy, x + dx, y + dy], 2, 2, &[[1.0, 0.0, -1.0]; 4]);
+        let spot = Spot { fill: Some(fill), ..sneaky_spot(0.0, x, y, size, w as f64 / h as f64) };
+        let scene = |x: usize, y: usize| [0.3 + x as f32 / 1000.0, 0.35 + y as f32 / 1000.0, 0.3];
+        let mut ratios = Vec::new();
+        for gain in [[1.0f32, 1.0, 1.0], [1.6, 1.0, 0.6]] {
+            let mut img = Rgb32f::from_fn(w, h, |x, y| {
+                let p = scene(x, y);
+                [p[0] * gain[0], p[1] * gain[1], p[2] * gain[2]]
+            });
+            apply(&mut img, std::slice::from_ref(&spot), &frame, ppl);
+            let (hole, ring) = (mean_in(&img, 100.0, 80.0, 0.0, 6.0), mean_in(&img, 100.0, 80.0, 16.0, 22.0));
+            ratios.push([hole[0] / ring[0], hole[1] / ring[1], hole[2] / ring[2]]);
+        }
+        for c in 0..3 {
+            assert!((ratios[0][c] / ratios[1][c] - 1.0).abs() < 0.02, "channel {c}: {ratios:?}");
+        }
+    }
+
+    #[test]
+    fn stored_fill_follows_the_hole_through_a_straighten() {
+        let (w, h) = (200, 160);
+        let mut s = DevelopSettings::default();
+        s.crop.geometry = lightcraft_geom::crop_fit_angle(w as f64, h as f64, 5.0, None);
+        let frame = Frame::new(w, h, &s, true);
+        let ppl = frame.px_per_long(w);
+        let spot = sneaky_spot(1.0, 0.4, 0.45, 0.05, w as f64 / h as f64);
+        let c = frame.norm_to_out(w, h).apply(Point::new(0.4, 0.45));
+        let mut img = Rgb32f::from_fn(w, h, |_, _| [0.3; 3]);
+        apply(&mut img, &[spot], &frame, ppl);
+        let r = 0.05 * ppl;
+        let (inside, ring) = (mean_in(&img, c.x, c.y, 0.0, r * 0.5), mean_in(&img, c.x, c.y, r * 1.6, r * 2.0));
+        assert!(inside[1] > ring[1] * 1.5, "{inside:?} vs {ring:?}");
+    }
+
+    #[test]
+    fn sneaky_erase_survives_hostile_spots() {
+        use lightcraft_develop::{MAX_FILL_SIDE, StoredFill};
+        let ok = StoredFill::from_log_ratio("t", [0.0, 0.0, 1.0, 1.0], 2, 2, &[[0.0; 3]; 4]);
+        let fills = [
+            ok.clone(),
+            StoredFill { w: 0, ..ok.clone() },
+            StoredFill { w: (MAX_FILL_SIDE + 1) as u32, ..ok.clone() },
+            StoredFill { h: 3, ..ok.clone() },
+            StoredFill { rect: [0.5, 0.0, 0.5, 1.0], ..ok.clone() },
+            StoredFill { rect: [f64::NAN, 0.0, 1.0, 1.0], ..ok.clone() },
+            StoredFill { data: "!!".into(), ..ok.clone() },
+        ];
+        let frame = Frame::new(40, 30, &DevelopSettings::default(), true);
+        for fill in fills {
+            for (p, size) in
+                [((0.0, 0.0), 2.0), ((-5.0, 9.0), 0.1), ((0.5, 0.5), 0.0), ((f64::NAN, 0.5), 0.1), ((0.5, 0.5), f64::INFINITY), ((0.5, 0.5), 0.1)]
+            {
+                let mut img = Rgb32f::from_fn(40, 30, |x, _| [x as f32 / 40.0; 3]);
+                let spot =
+                    Spot { mode: SpotMode::SneakyErase, points: vec![Point::new(p.0, p.1)], size, fill: Some(fill.clone()), ..Default::default() };
+                apply(&mut img, &[spot], &frame, frame.px_per_long(40));
+                assert!(img.data.iter().flatten().all(|v| v.is_finite()));
+            }
+        }
+    }
+
+    #[test]
+    fn spot_stage_image_stops_before_the_spot() {
+        let (w, h) = (160, 120);
+        let src = Rgb32f::from_fn(w, h, |x, y| [0.2 + ((x * 7 + y * 3) % 11) as f32 / 40.0, 0.4, 0.3 + (x / 8 % 2) as f32 * 0.3]);
+        let heal = |x: f64, y: f64| Spot {
+            mode: SpotMode::Heal,
+            points: vec![Point::new(x, y)],
+            size: 0.05,
+            feather: 0.0,
+            source_offset: Some(Point::new(0.2, 0.0)),
+            ..Default::default()
+        };
+        let s = with_spots(vec![heal(0.25, 0.3), heal(0.7, 0.65)]);
+        let info = crate::SourceInfo::default();
+        let one = crate::spot_stage_image(&src, &info, &s, 1, 160).unwrap();
+        let two = crate::spot_stage_image(&src, &info, &s, 2, 160).unwrap();
+        assert_eq!((one.img.width, one.img.height), (two.img.width, two.img.height));
+        let (w2, h2) = (one.img.width, one.img.height);
+        let c2 = one.frame.norm_to_out(w2, h2).apply(Point::new(0.7, 0.65));
+        let (mut inside, mut outside) = (false, false);
+        for y in 0..h2 {
+            for x in 0..w2 {
+                let near2 = (x as f64 + 0.5 - c2.x).abs() < 0.06 * one.ppl && (y as f64 + 0.5 - c2.y).abs() < 0.06 * one.ppl;
+                if one.img.get(x, y) != two.img.get(x, y) {
+                    if near2 {
+                        inside = true;
+                    } else {
+                        outside = true;
+                    }
+                }
+            }
+        }
+        assert!(inside, "spot 2 changes its box");
+        assert!(!outside, "nothing outside spot 2 changes");
+        assert!(crate::spot_stage_image(&src, &info, &s, 3, 160).is_none());
     }
 
     #[test]
