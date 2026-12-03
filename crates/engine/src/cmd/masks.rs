@@ -943,12 +943,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 }
                 dd.spots.push(spot);
                 let n = dd.spots.len();
+                // the model's fill goes in before the one history step (the spot stays, rendering as
+                // content-aware Fill, whatever becomes of the fill)
+                let outcome = (mode == SpotMode::SneakyErase).then(|| {
+                    let (outcome, fill) = s.compute_fill(id, &dd, n - 1);
+                    dd.spots[n - 1].fill = fill;
+                    outcome
+                });
                 s.set_develop(id, dd, "Remove")?;
                 s.active_spot = Some(n - 1);
                 let mut out = json!({"index": n - 1});
-                if mode == SpotMode::SneakyErase {
-                    // (the spot stays, rendering as content-aware Fill, whatever becomes of the model's fill)
-                    merge_fill(&mut out, s.fill_spot(id, n - 1).to_json(s));
+                if let Some(o) = outcome {
+                    merge_fill(&mut out, o.to_json(s));
                 }
                 Ok(out)
             }
@@ -979,7 +985,9 @@ pub fn specs() -> Vec<CommandSpec> {
                 // moving or resizing the stroke, or changing its mode, makes the stored fill stale
                 let restroke = p.get("move").is_some() || p.get("size").is_some() || p.get("mode").is_some();
                 let mut refill = false;
-                spots_edit(s, c, "Edit Spot", |spots| {
+                let id = s.active().ok_or_else(|| bad(c, "no active photo"))?;
+                let mut d = (*s.develop_of(id).unwrap_or_default()).clone();
+                let mut edit = |spots: &mut Vec<Spot>| -> Result<()> {
                     let sp = &mut spots[i];
                     if restroke {
                         sp.fill = None;
@@ -1009,10 +1017,18 @@ pub fn specs() -> Vec<CommandSpec> {
                     }
                     refill = restroke && sp.mode == SpotMode::SneakyErase;
                     Ok(())
-                })?;
+                };
+                edit(&mut d.spots)?;
+                // the new fill goes in before the one history step
+                let outcome = refill.then(|| {
+                    let (outcome, fill) = s.compute_fill(id, &d, i);
+                    d.spots[i].fill = fill;
+                    outcome
+                });
+                s.set_develop(id, d, "Edit Spot")?;
                 let mut out = json!({"index": i});
-                if refill && let Some(id) = s.active() {
-                    merge_fill(&mut out, s.fill_spot(id, i).to_json(s));
+                if let Some(o) = outcome {
+                    merge_fill(&mut out, o.to_json(s));
                 }
                 Ok(out)
             }

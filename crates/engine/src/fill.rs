@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use lightcraft_color::transfer::{linear_to_srgb, srgb_to_linear};
-use lightcraft_develop::{MAX_FILL_SIDE, MAX_STORED_FILL_BYTES, Spot, SpotMode, StoredFill};
+use lightcraft_develop::{DevelopSettings, MAX_FILL_SIDE, MAX_STORED_FILL_BYTES, Spot, SpotMode, StoredFill};
 use lightcraft_fill::Inpaint;
 use lightcraft_geom::Point;
 use lightcraft_pipeline::{SpotStage, spot_stage_image, spots};
@@ -219,50 +219,105 @@ pub(crate) fn make_fill(model: &dyn Inpaint, stage: &SpotStage, spot: &Spot, dis
     let box_hole: Vec<bool> = (0..bw * bh).map(|i| in_hole(bx + i % bw, by + i / bw)).collect();
     let membrane = lightcraft_inpaint::membrane_fill(bw, bh, 3, &flat, &box_hole);
 
-    let mut stops = Vec::with_capacity(hw * hh);
+    // the ratio at every pixel of the hole's box, on the stage
+    let mut ratio = Vec::with_capacity(hw * hh);
     for y in hy0..hy1 {
         for x in hx0..hx1 {
             let o = out[(y - cy0) * cw + (x - cx0)];
             let m = (y - by) * bw + (x - bx);
-            stops.push(std::array::from_fn(|c| {
+            ratio.push(std::array::from_fn(|c| {
                 let lin = srgb_to_linear(o[c].clamp(0.0, 1.0)) / gain;
                 ((lin + EPS) / (membrane[m * 3 + c] + EPS)).log2()
             }));
         }
     }
-    let to_norm = stage.frame.out_to_norm(w, h);
-    let corners = [(hx0, hy0), (hx1, hy0), (hx0, hy1), (hx1, hy1)].map(|(x, y)| to_norm.apply(Point::new(x as f64, y as f64)));
-    let rect = [
-        corners.iter().map(|p| p.x).fold(f64::MAX, f64::min),
-        corners.iter().map(|p| p.y).fold(f64::MAX, f64::min),
-        corners.iter().map(|p| p.x).fold(f64::MIN, f64::max),
-        corners.iter().map(|p| p.y).fold(f64::MIN, f64::max),
-    ];
-    Some(StoredFill::from_log_ratio(model.id(), rect, hw, hh, &stops))
+
+    // The renderer maps each output pixel back to normalized coordinates and reads the grid there,
+    // so the grid lies on the normalized axes: cell (i, j) is centred on
+    // `rect.x0 + (i + 0.5) / w * (rect.x1 - rect.x0)` (likewise y). Under a rotation that is not
+    // the stage's pixel grid, so each cell is sampled from the stage ratio through the frame.
+    let (to_norm, to_out) = (stage.frame.out_to_norm(w, h), stage.frame.norm_to_out(w, h));
+    let mut rect = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+    for y in hy0..hy1 {
+        for x in hx0..hx1 {
+            if in_hole(x, y) {
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let p = to_norm.apply(Point::new((x + dx) as f64, (y + dy) as f64));
+                    rect = [rect[0].min(p.x), rect[1].min(p.y), rect[2].max(p.x), rect[3].max(p.y)];
+                }
+            }
+        }
+    }
+    if !rect.iter().all(|v| v.is_finite()) || rect[2] <= rect[0] || rect[3] <= rect[1] {
+        return None;
+    }
+    // as many cells as the box has pixels along each normalized axis
+    let (ex, ey) = (to_norm.apply(Point::new(1.0, 0.0)), to_norm.apply(Point::new(0.0, 1.0)));
+    let o = to_norm.apply(Point::new(0.0, 0.0));
+    let (px, py) = ((ex.x - o.x).hypot(ex.y - o.y), (ey.x - o.x).hypot(ey.y - o.y));
+    let cells = |extent: f64, pitch: f64| if pitch > 0.0 { ((extent / pitch).ceil() as usize).clamp(1, MAX_FILL_SIDE) } else { 1 };
+    let (gw, gh) = (cells(rect[2] - rect[0], px), cells(rect[3] - rect[1], py));
+    let at = |ix: isize, iy: isize| -> [f32; 3] {
+        if ix < 0 || iy < 0 || ix >= hw as isize || iy >= hh as isize { [0.0; 3] } else { ratio[iy as usize * hw + ix as usize] }
+    };
+    let mut grid = Vec::with_capacity(gw * gh);
+    for j in 0..gh {
+        for i in 0..gw {
+            let n = Point::new(
+                rect[0] + (i as f64 + 0.5) / gw as f64 * (rect[2] - rect[0]),
+                rect[1] + (j as f64 + 0.5) / gh as f64 * (rect[3] - rect[1]),
+            );
+            let p = to_out.apply(n);
+            // (ratio pixel centres sit at +0.5)
+            let (fx, fy) = (p.x - 0.5 - hx0 as f64, p.y - 0.5 - hy0 as f64);
+            let (x0, y0) = (fx.floor(), fy.floor());
+            let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
+            let (x0, y0) = (x0 as isize, y0 as isize);
+            let (a, b, c, d) = (at(x0, y0), at(x0 + 1, y0), at(x0, y0 + 1), at(x0 + 1, y0 + 1));
+            grid.push(std::array::from_fn(|k| (a[k] * (1.0 - tx) + b[k] * tx) * (1.0 - ty) + (c[k] * (1.0 - tx) + d[k] * tx) * ty));
+        }
+    }
+    Some(StoredFill::from_log_ratio(model.id(), rect, gw, gh, &grid))
 }
 
 impl Session {
-    /// Make the model's fill for Sneaky Erase spot `index` of photo `id` and store it with the spot.
-    /// Without the model the spot stays unfilled (it renders as content-aware Fill).
+    /// Make the model's fill for Sneaky Erase spot `index` of photo `id` and store it with the spot
+    /// (one history step). Without the model the spot stays unfilled (it renders as content-aware
+    /// Fill).
     pub fn fill_spot(&mut self, id: PhotoId, index: usize) -> FillOutcome {
-        let failed = |why: &str| FillOutcome::Failed(why.to_string());
-        let Some(dd) = self.develop_of(id) else { return failed("no such photo") };
+        let Some(dd) = self.develop_of(id) else { return FillOutcome::Failed("no such photo".into()) };
+        let (outcome, fill) = self.compute_fill(id, &dd, index);
+        let Some(fill) = fill else { return outcome };
+        let mut next = (*dd).clone();
+        next.spots[index].fill = Some(fill);
+        match self.set_develop(id, next, "Sneaky Erase") {
+            Ok(()) => outcome,
+            Err(e) => FillOutcome::Failed(e.to_string()),
+        }
+    }
+
+    /// The model's fill for Sneaky Erase spot `index` of `dd` (the working settings of photo `id`,
+    /// which need not be stored yet), without writing it: the commands that make the spot put it in
+    /// before their one `set_develop`. The fill is `Some` exactly when the outcome is
+    /// [`FillOutcome::Filled`].
+    pub(crate) fn compute_fill(&mut self, id: PhotoId, dd: &DevelopSettings, index: usize) -> (FillOutcome, Option<StoredFill>) {
+        let failed = |why: &str| (FillOutcome::Failed(why.to_string()), None);
         let Some(spot) = dd.spots.get(index).cloned() else { return failed("no such spot") };
         if spot.mode != SpotMode::SneakyErase {
             return failed("the spot is not a Sneaky Erase spot");
         }
         let model = match self.filler.model() {
             Ok(m) => m,
-            Err(EngineError::ModelMissing { .. }) => return FillOutcome::ModelMissing,
-            Err(e) => return FillOutcome::Failed(e.to_string()),
+            Err(EngineError::ModelMissing { .. }) => return (FillOutcome::ModelMissing, None),
+            Err(e) => return (FillOutcome::Failed(e.to_string()), None),
         };
         let src = match self.source_now(id, SourceLevel::Full) {
             Ok(s) => s,
-            Err(e) => return FillOutcome::Failed(e),
+            Err(e) => return (FillOutcome::Failed(e), None),
         };
         let info = self.source_info(id);
         let long_edge = fill_resolution(src.width, src.height, hole_rect(&spot, src.width, src.height));
-        let Some(stage) = spot_stage_image(&src, &info, &dd, index, long_edge) else { return failed("no such spot") };
+        let Some(stage) = spot_stage_image(&src, &info, dd, index, long_edge) else { return failed("no such spot") };
         let gain = dd.light.exposure.clamp(-10.0, 10.0).exp2() as f32;
         let Some(fill) = make_fill(&*model, &stage, &spot, gain) else {
             return failed("Sneaky Erase could not fill this stroke: it has no area on the photo, or the model failed.");
@@ -271,11 +326,6 @@ impl Session {
         if others.saturating_add(fill.data.len()) > MAX_STORED_FILL_BYTES {
             return failed("There are too many Sneaky Erase areas on this photo to keep another fill; remove some first.");
         }
-        let mut next = (*dd).clone();
-        next.spots[index].fill = Some(fill);
-        match self.set_develop(id, next, "Sneaky Erase") {
-            Ok(()) => FillOutcome::Filled,
-            Err(e) => FillOutcome::Failed(e.to_string()),
-        }
+        (FillOutcome::Filled, Some(fill))
     }
 }
