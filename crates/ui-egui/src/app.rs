@@ -26,6 +26,8 @@ impl LightcraftApp {
     pub fn new(mut session: Session, services: Services) -> Self {
         // AI mask requests run on the model's worker; frames apply their results (never wait)
         session.segmenter.background = true;
+        // Sneaky Erase fills too: strokes return at once and the fill is applied when it is ready
+        session.filler.background = true;
         Self {
             session,
             ui: UiState::default(),
@@ -75,6 +77,7 @@ impl LightcraftApp {
             pointer_cleanup: false,
             drop_hover: vec![],
             drop_pending: vec![],
+            fill_offer_declined: false,
             copied: None,
             pending_picks: vec![],
             missing: Default::default(),
@@ -339,6 +342,8 @@ impl LightcraftApp {
                 }
             }
             Ok(v) if id == "faces.detect" => self.ui.status = detect_summary(v),
+            // Sneaky Erase spots a paste, sync or preset brought: a missing model or a failed fill is said
+            Ok(v) if matches!(id, "develop.paste" | "develop.pastePrevious" | "develop.sync" | "preset.apply") => self.after_fills(v),
             Ok(v) if id == "faces.renamePerson" => {
                 let to = v["to"].as_str().unwrap_or("").to_string();
                 let from = params.get("from").and_then(Value::as_str).unwrap_or("");
@@ -641,6 +646,109 @@ impl LightcraftApp {
         }
         if self.session.segmenter.detail_busy() {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+    }
+
+    /// Sneaky Erase: apply the fills the worker has finished (each one history step) and say so; keep
+    /// frames coming while fills are queued. Never waits for the model.
+    fn fill_poll(&mut self, ctx: &egui::Context) {
+        let polled = self.session.fill_poll();
+        if polled.changed {
+            ctx.request_repaint();
+            self.toast(ctx, crate::i18n::tr("Sneaky Erase finished"));
+        }
+        if let Some(e) = polled.messages.into_iter().last() {
+            self.toast_error(ctx, e);
+        }
+        if self.session.filler.busy() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        let download = self.session.filler.download_status();
+        if download.running {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        // a download finishing while its dialog is closed: say so once
+        if self.ui.fill_downloading && !download.running {
+            self.ui.fill_downloading = false;
+            if !matches!(self.ui.dialog, Some(state::Dialog::FillModel { .. })) {
+                match &download.error {
+                    Some(_) if download.cancelled => {
+                        self.toast(ctx, crate::i18n::tr("Sneaky Erase download stopped: it resumes where it left off next time."))
+                    }
+                    Some(e) => self.toast_error(ctx, crate::i18n::tr_format!("The Sneaky Erase download failed: {e}", e = e)),
+                    None if download.finished => {
+                        self.toast(ctx, crate::i18n::tr("The Sneaky Erase model is installed. Draw over what to remove with Sneaky Erase."))
+                    }
+                    None => {}
+                }
+            }
+            // the strokes made on this photo while the model was missing get their fill now
+            if self.session.filler.installed()
+                && let Some(id) = self.session.active()
+            {
+                let mut out = Value::Null;
+                self.session.fill_pending(&[id]).merge_into(&mut out);
+                self.after_fills(&out);
+            }
+        }
+    }
+
+    /// What a `spot.add` or `spot.refill` result asks of the user: no model offers the download
+    /// (the spot stays, drawn as Content-Aware fill), a failed fill says why.
+    pub fn after_fill(&mut self, ctx: &egui::Context, result: Result<Value, CommandError>) {
+        match result {
+            Ok(r) => match r.get("fill").and_then(Value::as_str) {
+                Some("modelMissing") => self.fill_model_missing(),
+                Some("failed") => self.fill_failed(r.get("message").and_then(Value::as_str)),
+                _ => {}
+            },
+            Err(e) if e.kind == ErrorKind::ModelMissing(AiModel::FillModel) => self.fill_model_missing(),
+            Err(e) => self.toast_error(ctx, e.message),
+        }
+    }
+
+    /// What the `fills` summary of a paste, sync or preset (`out`, its result) asks of the user, as
+    /// [`LightcraftApp::after_fill`] for one stroke.
+    fn after_fills(&mut self, out: &Value) {
+        let Some(fills) = out.get("fills") else { return };
+        let count = |key: &str| fills.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if count("modelMissing") > 0 {
+            self.fill_model_missing();
+        } else if count("failed") > 0 {
+            self.fill_failed(fills.get("message").and_then(Value::as_str));
+        }
+    }
+
+    /// A Sneaky Erase fill could not be made for want of the model: offer it (unless it was turned
+    /// down this session) and say so.
+    fn fill_model_missing(&mut self) {
+        if !self.fill_offer_declined {
+            self.offer_fill_download();
+        }
+        let now = self.tick_now();
+        self.ui.toast = Some((crate::i18n::tr("Sneaky Erase model not installed: used Content-Aware fill").to_string(), now + TOAST_SECONDS, None));
+    }
+
+    /// A Sneaky Erase fill failed: say why (as [`LightcraftApp::toast_error`]).
+    fn fill_failed(&mut self, why: Option<&str>) {
+        let now = self.tick_now();
+        self.ui.toast = Some((why.unwrap_or("the fill failed").to_string(), now + 6.0, None));
+    }
+
+    /// The Sneaky Erase dialog `dlg` was closed without its download: when it offered one (the model
+    /// is not installed or downloading), strokes stop offering it for the rest of the session.
+    pub(crate) fn fill_offer_closed(&mut self, dlg: &state::Dialog) {
+        let filler = &self.session.filler;
+        if matches!(dlg, state::Dialog::FillModel { .. }) && !filler.installed() && !filler.download_status().running {
+            self.fill_offer_declined = true;
+        }
+    }
+
+    /// Open the dialog offering the Sneaky Erase download (never downloads by itself).
+    pub fn offer_fill_download(&mut self) {
+        if lightcraft_engine::fill::Filler::AVAILABLE && (self.ui.dialog.is_none() || matches!(self.ui.dialog, Some(state::Dialog::FillModel { .. })))
+        {
+            self.ui.dialog = Some(state::Dialog::FillModel { error: None });
         }
     }
 

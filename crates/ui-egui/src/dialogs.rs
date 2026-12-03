@@ -11,6 +11,7 @@ use lightcraft_engine::export::{ExportOptions, Resize};
 mod confirm;
 mod cull;
 mod export;
+mod fill_model;
 mod frame;
 mod rename;
 mod sam_model;
@@ -23,6 +24,7 @@ use export::{
     LIMIT_KB, QUALITY, START_NUMBER, WM_IMAGE_WIDTH, WM_INSET_X, WM_INSET_Y, WM_OPACITY, WM_POSITIONS, WM_SIZE, export_dialog_params, export_size,
     group_checklist, tiff_lzw_note, watermark_preview,
 };
+use fill_model::{fill_by_hand, fill_model_body};
 pub use frame::{ConfirmStyle, confirm_style, list_height, prompt};
 use frame::{
     DIALOG_CHROME_GUESS, DIALOG_MIN_BODY, DIALOG_SCREEN_MARGIN, choice_combo, choice_grid, choice_menu, choices, clicked_backdrop, dialog_body,
@@ -386,6 +388,10 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
     if !raw_blocked && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !crate::widgets::escape_taken(ctx) {
         close = true;
     }
+    // (closed before any confirm: Not Now, Esc or a click outside)
+    if close {
+        app.fill_offer_closed(&dlg);
+    }
     if !raw_blocked && confirm {
         close |= confirmed(app, ctx, &mut dlg);
     }
@@ -499,6 +505,8 @@ fn dialog_title(app: &LightcraftApp, dlg: &Dialog) -> String {
         // (nothing to download from in this build: the dialog explains the manual install)
         Dialog::SamModel { .. } if sam_by_hand(&app.session.segmenter) => "Install the SAM 3 Model",
         Dialog::SamModel { .. } => "Download the SAM 3 Model?",
+        Dialog::FillModel { .. } if fill_by_hand(&app.session.filler) => "Install the Sneaky Erase Model",
+        Dialog::FillModel { .. } => "Download the Sneaky Erase Model?",
         Dialog::About => "About LightCraft",
         Dialog::Shortcuts => "Keyboard Shortcuts",
         Dialog::ViewOptions => "View Options",
@@ -523,7 +531,16 @@ struct SamState {
 }
 
 impl SamState {
-    fn of(app: &LightcraftApp) -> Self {
+    fn of(app: &LightcraftApp, dlg: &Dialog) -> Self {
+        if matches!(dlg, Dialog::FillModel { .. }) {
+            let fill = &app.session.filler;
+            return SamState {
+                installed: fill.installed(),
+                running: fill.download_status().running,
+                failed: fill.download_status().error.is_some(),
+                by_hand: fill_by_hand(fill),
+            };
+        }
         let sam = &app.session.segmenter;
         SamState {
             installed: sam.installed(),
@@ -537,8 +554,8 @@ impl SamState {
 /// The label of a dialog's cancel button.
 fn cancel_label(dlg: &Dialog, sam: &SamState) -> &'static str {
     match dlg {
-        Dialog::SamModel { .. } if sam.running || sam.installed || sam.by_hand => "Close",
-        Dialog::SamModel { .. } | Dialog::LensDatabase { .. } => "Not Now",
+        Dialog::SamModel { .. } | Dialog::FillModel { .. } if sam.running || sam.installed || sam.by_hand => "Close",
+        Dialog::SamModel { .. } | Dialog::FillModel { .. } | Dialog::LensDatabase { .. } => "Not Now",
         Dialog::LightroomResult { .. } => "Close",
         _ => "Cancel",
     }
@@ -549,7 +566,7 @@ fn ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool, sam: &SamSta
     match dlg {
         Dialog::Import { opts } => import_ok_label(opts),
         Dialog::Export { .. } => photos_ok_label("Export", app.session.selection.ids.len().max(1)),
-        Dialog::SamModel { .. } => sam_ok_label(dlg, sam).to_string(),
+        Dialog::SamModel { .. } | Dialog::FillModel { .. } => sam_ok_label(dlg, sam).to_string(),
         _ => fixed_ok_label(app, dlg, informational).to_string(),
     }
 }
@@ -579,7 +596,7 @@ fn import_ok_label(opts: &crate::import::ImportDialog) -> String {
 fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'static str {
     match dlg {
         // worded with a count or by the SAM state: `ok_label` builds them
-        Dialog::Import { .. } | Dialog::Export { .. } | Dialog::SamModel { .. } => "",
+        Dialog::Import { .. } | Dialog::Export { .. } | Dialog::SamModel { .. } | Dialog::FillModel { .. } => "",
         Dialog::LightroomResult { first: Some(_), .. } => "Show in Library",
         Dialog::ContactSheet { .. } => "Choose PDF…",
         Dialog::SlideshowExport { .. } => "Export…",
@@ -641,8 +658,8 @@ fn fixed_ok_label(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> &'s
 fn sam_ok_label(dlg: &Dialog, sam: &SamState) -> &'static str {
     match dlg {
         Dialog::SamModel { then: Some(_), .. } if sam.installed => "Continue",
-        Dialog::SamModel { .. } if sam.installed || sam.running || sam.by_hand => "",
-        Dialog::SamModel { error, .. } if error.is_some() || sam.failed => "Try Again",
+        Dialog::SamModel { .. } | Dialog::FillModel { .. } if sam.installed || sam.running || sam.by_hand => "",
+        Dialog::SamModel { error, .. } | Dialog::FillModel { error } if error.is_some() || sam.failed => "Try Again",
         _ => "Download",
     }
 }
@@ -669,7 +686,7 @@ fn can_confirm(app: &LightcraftApp, dlg: &Dialog, informational: bool) -> bool {
 /// The row of buttons under a dialog: Cancel and the confirm; `close` and `confirm` are set when one is clicked.
 fn button_row(app: &LightcraftApp, ui: &mut egui::Ui, dlg: &Dialog, close: &mut bool, confirm: &mut bool) {
     let informational = is_informational(dlg);
-    let sam = SamState::of(app);
+    let sam = SamState::of(app, dlg);
     let cancel = cancel_label(dlg, &sam);
     let ok = ok_label(app, dlg, informational, &sam);
     let ok = ok.as_str();
@@ -750,8 +767,8 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
             app.toast(ctx, e)
         }
         // the SAM 3 dialog stays open to show the download (or why it can't start)
-        Err(e) if matches!(dlg, Dialog::SamModel { .. }) => {
-            if let Dialog::SamModel { error, .. } = dlg {
+        Err(e) if matches!(dlg, Dialog::SamModel { .. } | Dialog::FillModel { .. }) => {
+            if let Dialog::SamModel { error, .. } | Dialog::FillModel { error } = dlg {
                 *error = Some(e);
             }
         }
@@ -791,7 +808,7 @@ fn confirmed(app: &mut LightcraftApp, ctx: &egui::Context, dlg: &mut Dialog) -> 
             app.toast(ctx, e);
         }
         Ok(_) if keeps_open(app, dlg) => {
-            if let Dialog::SamModel { error, .. } = dlg {
+            if let Dialog::SamModel { error, .. } | Dialog::FillModel { error } = dlg {
                 *error = None;
             }
         }
@@ -820,7 +837,11 @@ fn prompt_verb(command: &str) -> &'static str {
 /// Whether a dialog stays open after its action succeeded (the SAM 3 dialog while the model
 /// downloads).
 pub fn keeps_open(app: &LightcraftApp, dlg: &Dialog) -> bool {
-    matches!(dlg, Dialog::SamModel { .. }) && !app.session.segmenter.installed()
+    match dlg {
+        Dialog::SamModel { .. } => !app.session.segmenter.installed(),
+        Dialog::FillModel { .. } => !app.session.filler.installed(),
+        _ => false,
+    }
 }
 
 /// The body of the AutoStack dialog.
@@ -2236,6 +2257,7 @@ fn dialog_content(app: &mut LightcraftApp, ui: &mut egui::Ui, t: &Tokens, body_m
         // scrolls: its tab bar stays put and its pages scroll by themselves)
         Dialog::Settings { tab } => crate::panels::settings::window(app, ui, tab, body_max),
         Dialog::SamModel { error, .. } => sam_model_body(app, ui, error.as_deref()),
+        Dialog::FillModel { error } => fill_model_body(app, ui, error.as_deref()),
         Dialog::KeywordTag { .. } => keyword_tag_body(app, ui, t, confirm, dlg),
         Dialog::KeywordSet { .. } => keyword_set_body(ui, t, confirm, dlg),
         Dialog::MoveKeyword { .. } => move_keyword_body(ui, t, dlg),

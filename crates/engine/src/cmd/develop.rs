@@ -24,6 +24,14 @@ fn edit(s: &mut Session, c: &str, label: &str, f: impl FnOnce(&mut DevelopSettin
     ok()
 }
 
+/// After a paste, sync or preset that wrote settings JSON `partial` to the photos `written`: when it
+/// brought Sneaky Erase spots, fill those photos' unfilled ones and add `fills` to the result `out`.
+fn fill_written(s: &mut Session, partial: &Value, written: &[PhotoId], out: &mut Value) {
+    if crate::fill::brings_sneaky_spots(partial) {
+        s.fill_pending(written).merge_into(out);
+    }
+}
+
 fn section_param(p: &Value, c: &str) -> Result<Section> {
     let v = p.get("section").cloned().ok_or_else(|| bad(c, "missing `section`"))?;
     serde_json::from_value(v).map_err(|e| bad(c, e.to_string()))
@@ -1174,14 +1182,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 let groups = groups_param(p, c)?.unwrap_or_else(|| s.copy_groups.clone());
                 let partial = lightcraft_develop::extract_groups(&s.develop_of(prev).unwrap_or_default(), &groups);
                 let ids: Vec<PhotoId> = s.targets(p)?.into_iter().filter(|id| *id != prev).collect();
-                let ops = ids
+                let (written, ops): (Vec<PhotoId>, Vec<Op>) = ids
                     .iter()
                     .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &partial, 1.0), "Paste from Previous"))
-                    .collect::<Vec<_>>();
+                    .filter_map(|(id, d)| {
+                        s.develop_op(id, lightcraft_develop::apply_partial(&d, &partial, 1.0), "Paste from Previous").map(|op| (id, op))
+                    })
+                    .unzip();
                 let n = ops.len();
                 s.commit("Paste from Previous", Op::Batch { ops })?;
-                Ok(json!({"changed": n, "from": prev.0}))
+                let mut out = json!({"changed": n, "from": prev.0});
+                fill_written(s, &partial, &written, &mut out);
+                Ok(out)
             }
         ),
         cmd!(
@@ -1201,14 +1213,16 @@ pub fn specs() -> Vec<CommandSpec> {
                     clip = lightcraft_develop::extract_groups(&full, &only);
                 }
                 let ids = s.targets(p)?;
-                let ops = ids
+                let (written, ops): (Vec<PhotoId>, Vec<Op>) = ids
                     .iter()
                     .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
-                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &clip, 1.0), "Paste Settings"))
-                    .collect::<Vec<_>>();
+                    .filter_map(|(id, d)| s.develop_op(id, lightcraft_develop::apply_partial(&d, &clip, 1.0), "Paste Settings").map(|op| (id, op)))
+                    .unzip();
                 let n = ops.len();
                 s.commit("Paste Settings", Op::Batch { ops })?;
-                Ok(json!({"changed": n}))
+                let mut out = json!({"changed": n});
+                fill_written(s, &clip, &written, &mut out);
+                Ok(out)
             }
         ),
         cmd!(
@@ -1224,18 +1238,18 @@ pub fn specs() -> Vec<CommandSpec> {
                 let groups = groups_param(p, c)?.unwrap_or_else(SettingsGroup::default_copy);
                 let d = s.develop_of(id).unwrap_or_default();
                 let partial = lightcraft_develop::extract_groups(&d, &groups);
-                let ops = s
-                    .selection
-                    .ids
-                    .clone()
-                    .into_iter()
-                    .filter(|x| *x != id)
+                let targets: Vec<PhotoId> = s.selection.ids.iter().copied().filter(|x| *x != id).collect();
+                let (written, ops): (Vec<PhotoId>, Vec<Op>) = targets
+                    .iter()
+                    .copied()
                     .filter_map(|x| s.develop_of(x).map(|d| (x, d)))
-                    .filter_map(|(x, dd)| s.develop_op(x, lightcraft_develop::apply_partial(&dd, &partial, 1.0), "Sync Settings"))
-                    .collect::<Vec<_>>();
+                    .filter_map(|(x, dd)| s.develop_op(x, lightcraft_develop::apply_partial(&dd, &partial, 1.0), "Sync Settings").map(|op| (x, op)))
+                    .unzip();
                 let n = ops.len();
                 s.commit("Sync Settings", Op::Batch { ops })?;
-                Ok(json!({"changed": n}))
+                let mut out = json!({"changed": n});
+                fill_written(s, &partial, &written, &mut out);
+                Ok(out)
             }
         ),
         cmd!(
@@ -1339,18 +1353,20 @@ pub fn specs() -> Vec<CommandSpec> {
             let amount = f64_or(p, "amount", 100.0).clamp(0.0, 200.0) / 100.0;
             // `id` names the preset here: the photos are `ids`, else the selection
             let ids = s.targets(&json!({"ids": p.get("ids")}))?;
-            let ops = ids
+            let (written, ops): (Vec<PhotoId>, Vec<Op>) = ids
                 .iter()
                 .filter_map(|id| s.develop_of(*id).map(|d| (*id, d)))
                 .filter_map(|(id, _)| {
                     // the same composition, white balance preparation and final scale as previews and import
                     // (`Session::preset_applied`, issues #2159 and #2910)
                     let next = s.preset_applied(id, &preset, amount)?;
-                    s.develop_op(id, next, &format!("Preset: {}", preset.name))
+                    s.develop_op(id, next, &format!("Preset: {}", preset.name)).map(|op| (id, op))
                 })
-                .collect::<Vec<_>>();
+                .unzip();
             s.commit(&format!("Preset: {}", preset.name), Op::Batch { ops })?;
-            ok()
+            let mut out = Value::Null;
+            fill_written(s, &preset.settings, &written, &mut out);
+            Ok(out)
         }),
         cmd!("preset.create", "Create Preset", ["Photo"], None, "{name, group?, groups?: [settingsGroup]}", has_active, |s, p| {
             let c = "preset.create";

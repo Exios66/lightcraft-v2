@@ -396,9 +396,10 @@ impl std::fmt::Debug for PlansMemo {
 type ResolvedGrids = std::collections::HashMap<*const DevelopSettings, (Arc<DevelopSettings>, Arc<DevelopSettings>, usize)>;
 
 /// Resolves the shared-grid references of one settings holder (see [`Photo::settings_holders`])
-/// against a snapshot's grid table: each referenced mask takes its
+/// against a snapshot's grid table: each referenced mask or stored fill takes its
 /// grid's data and the reference is cleared. A reference past the table (a damaged snapshot)
-/// leaves the mask empty — it renders nothing, like any other damaged grid. Data present on the
+/// leaves the mask empty — it renders nothing, like any other damaged grid — and clears a spot's
+/// whole fill. Data present on the
 /// mask itself wins over a stray reference. Returns the dangling count added to `dangling`.
 ///
 /// Settings that refer to no grid (nearly all of them) are left alone, so a value shared by many
@@ -408,6 +409,8 @@ type ResolvedGrids = std::collections::HashMap<*const DevelopSettings, (Arc<Deve
 fn resolve_grids(settings: &mut Arc<DevelopSettings>, grids: &[String], dangling: usize, done: &mut ResolvedGrids) -> usize {
     let mut referenced = false;
     settings.visit_seg_masks(&mut |m| referenced |= m.grid.is_some());
+    // a stored fill with a reference, or with no data (dropped below), needs resolving too
+    referenced |= settings.spots.iter().filter_map(|s| s.fill.as_ref()).any(|f| f.grid.is_some() || f.data.is_empty());
     if !referenced {
         return dangling;
     }
@@ -417,15 +420,23 @@ fn resolve_grids(settings: &mut Arc<DevelopSettings>, grids: &[String], dangling
     }
     let original = settings.clone();
     let mut dangled = 0usize;
-    Arc::make_mut(settings).visit_seg_masks_mut(&mut |m| {
-        if let Some(i) = m.grid.take() {
-            match (m.data.is_empty(), grids.get(i as usize)) {
-                (true, Some(data)) => m.data = data.clone(),
+    let resolved = Arc::make_mut(settings);
+    resolved.visit_grids_mut(&mut |data, grid| {
+        if let Some(i) = grid.take() {
+            match (data.is_empty(), grids.get(i as usize)) {
+                (true, Some(grid_data)) => *data = grid_data.clone(),
                 (true, None) => dangled += 1,
                 (false, _) => {}
             }
         }
     });
+    // a stored fill whose reference dangles has no data left: drop the whole fill, keep the spot
+    // (a segmentation with no data renders nothing, which is its own repair)
+    for spot in &mut resolved.spots {
+        if spot.fill.as_ref().is_some_and(|f| f.data.is_empty() && f.grid.is_none()) {
+            spot.fill = None;
+        }
+    }
     *settings = shared::settings(settings.clone());
     done.insert(Arc::as_ptr(&original), (original, settings.clone(), dangled));
     dangling + dangled

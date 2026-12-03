@@ -39,7 +39,7 @@ every PR would edit and conflict on. A row marked ✅ that is wrong or incomplet
 | F. Edit panel — global adjustments (EDIT) | 41 | 7 | 2 | 1 | 25/28 (89%) | 13/15 (87%) |
 | G. Profiles (PROF) | 7 | 1 | 3 | 0 | 3/4 (75%) | 3/3 (100%) |
 | H. Crop & rotate (CROP) | 10 | 1 | 0 | 1 | 8/8 (100%) | 2/3 (67%) |
-| I. Remove / healing (REM) | 8 | 1 | 2 | 2 | 4/4 (100%) | 2/3 (67%) |
+| I. Remove / healing (REM) | 8 | 2 | 2 | 1 | 4/4 (100%) | 2/4 (50%) |
 | J. Red eye (EYE) | 2 | 0 | 0 | 0 | — | 1/1 (100%) |
 | K. Masking (MASK) | 15 | 5 | 5 | 0 | 7/8 (88%) | 7/7 (100%) |
 | L. Presets (PRE) | 6 | 0 | 1 | 1 | 2/2 (100%) | 2/2 (100%) |
@@ -58,9 +58,9 @@ every PR would edit and conflict on. A row marked ✅ that is wrong or incomplet
 | Y. Menus | 85 | 0 | 4 | 8 | 47/47 (100%) | 23/23 (100%) |
 | Z. Keyboard shortcuts (desktop) | 77 | 5 | 2 | 1 | 49/52 (94%) | 24/26 (92%) |
 | Lightroom Classic extras | 41 | 26 | 21 | 8 | — | 24/27 (89%) |
-| **Total** | 417 | 74 | 56 | 35 | 192/203 (95%) | 146/163 (90%) |
+| **Total** | 417 | 75 | 56 | 34 | 192/203 (95%) | 146/164 (89%) |
 
-Weighted completion (✅ = 1, 🟡 = ½, 🚫 left out): **83.0%** of 547 in-scope rows — P0 97.3% of 203 · P1 93.9% of 163 · P2 56.9% of 180.
+Weighted completion (✅ = 1, 🟡 = ½, 🚫 left out): **82.9%** of 548 in-scope rows — P0 97.3% of 203 · P1 93.6% of 164 · P2 56.9% of 180.
 <!-- /parity:summary -->
 
 ## Top gaps and shortcut notes
@@ -274,7 +274,7 @@ differences and missing bindings are in [ui-parity.md](ui-parity.md#shortcuts).
 | LR-REM-CONTENTAWARE | Content-aware remove | P1 | 🟡 | `cmd:spot.add` (`mode: remove` / `fill`), `crates/pipeline/src/spots.rs`, `crates/inpaint/src/lib.rs` | Remove heals with an automatic source; Fill synthesises the area from its surroundings (PatchMatch completion over a membrane-blended start, `crates/inpaint`, ported from PhotoCraft; bounded by the spot size limit); no generative fill (M8.4) |
 | LR-REM-HEAL | Heal | P0 | ✅ | `cmd:spot.add` (`mode: heal`), `crates/pipeline/src/spots.rs`, `crates/pipeline/src/spots/pinned.rs` | From process V14 the patch is pinned to the photo on the spot's edge (membrane fill of the log ratio of photo to source), carries texture at its contrast relative to the new light, takes the grain of its surroundings and reads its source at whole pixels; V1 to V13 keep the averaged correction. Zero-feather edges use a hard step; zero-opacity spots preserve all pixels, including exact-radius pixels and image corners |
 | LR-REM-CLONE | Clone | P0 | ✅ | `cmd:spot.add` (`mode: clone`), `crates/pipeline/src/spots.rs` | Hard-edge source copying and unchanged radius pixels regression-tested at two output sizes; from process V14 the source is read at whole pixels |
-| LR-REM-GEN | Generative remove | OOS | 🚫 | | |
+| LR-REM-GEN | Generative remove | P1 | 🟡 | `cmd:spot.add` (`mode: sneakyErase`), `cmd:spot.refill`, `crates/fill` | learned fill (MI-GAN), stored with the spot; no object detection yet. Reverses the earlier out-of-scope decision: see [Sneaky Erase](sneaky-erase.md) |
 | LR-REM-DETECT | Object detection for remove | P2 | ⬜ | | |
 | LR-REM-BRUSH-PARAMS | Brush size / feather / opacity | P0 | ✅ | `cmd:spot.add` (`size`, `feather`, `opacity`), `cmd:brush.smaller`, `cmd:brush.larger`, `cmd:brush.featherLess`, `cmd:brush.featherMore`, `crates/ui-egui/src/panels/right.rs` | Size / Feather / Opacity sliders (for new spots and the selected one); `[` `]` size, ⇧`[` ⇧`]` feather (also the Masking brush); the mouse wheel over the photo sizes the Remove / Masking brush and Shift+wheel feathers it, ⌃⌥-drag (⌥-right-drag) sets both at once, as in Photoshop (#2359) |
 | LR-REM-SPOT-EDIT | Edit existing spots | P0 | ✅ | `cmd:spot.select`, `cmd:spot.update`, `cmd:spot.refreshSource`, `cmd:spot.delete`, `cmd:view.toolOverlay` | click a pin to select, drag target or source, ⌫ deletes the selected spot, `/` picks another source; automatic sources are resolved when the spot is added; Tool Overlay (Remove panel, View menu, ⇧H) shows the spots' pins Auto (pointer over the photo, hidden while painting) / Always / Selected / Never, and a hidden spot can't be grabbed (#224); a brushed spot records a point every r/4 of movement (a held pointer adds none; `spot.add` thins the same way, #2359) and shows as one outline, the boundary of the union of its discs, with the source the same, dashed; its pin or anywhere within r of its stroke grabs it (`crates/ui-egui/src/panels/spot_outline.rs`) |
@@ -808,6 +808,7 @@ Latin stays upright. Advanced Japanese composition remains open. Regression cove
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-03 | minor | LR-REM-GEN: OOS 🚫 → P1 🟡 (Sneaky Erase: a Remove-panel mode whose fill comes from the MI-GAN model, stored with the spot, so rendering needs no model; no object detection yet). The scope decision recorded on `main` is changed on this branch; see [Sneaky Erase](sneaky-erase.md) |
 | 2026-11-27 | minor | LR-IMP-ADD-DIALOG / LR-IMP-MOVE: an optional backup folder (Backup to, `library.import` `backup`) gets a verified copy of each copied or moved file under the same folders and names as the destination; a move keeps the original of a photo whose backup failed; counts unchanged |
 | 2026-12-02 | minor | LR-MASK-BRUSH: a stroke's edge is feathered as one dab's is (process V16); status unchanged |
 | 2026-11-24 | minor | LR-MASK-BRUSH: process V15 makes Flow coverage per brush radius travelled, as Lightroom Classic's strokes measure on a grey card, live and committed, CPU and GPU (`masks::travel_flow`; `flow_is_coverage_per_radius_travelled_as_in_lightroom`); a stroke no longer builds up more when painted slowly; status unchanged (🟡: no A/B brushes) |

@@ -49,6 +49,7 @@ pub mod optics;
 pub mod output;
 pub mod profiles;
 pub mod redeye;
+mod spot_stage;
 pub mod spots;
 pub mod straighten;
 pub mod tone;
@@ -67,6 +68,7 @@ use std::sync::{Arc, Mutex};
 
 use lightcraft_raster::{Histogram, Plane, Rgb32f, Rgba8, par_rows};
 
+pub use spot_stage::{SpotStage, spot_stage_image};
 pub use tone::ToneMap;
 
 /// A raw source's own colour model, for white balance: like Lightroom, a white balance

@@ -15,7 +15,7 @@
 //! Hosts that have a file system (the desktop app, the CLI, the MCP server) share these defaults so a model
 //! installed from one is there for the others. Nothing here is applied automatically: a [`Session`] has no
 //! face-, denoise- or SAM 3 model folder until a host asks for one ([`Session::with_default_face_models`],
-//! [`Session::with_default_denoise_models`], [`Session::with_default_sam3_model`]), so tests stay hermetic.
+//! [`Session::with_default_denoise_models`], [`Session::with_default_sam3_model`], [`Session::with_default_fill_model`]), so tests stay hermetic.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -186,7 +186,25 @@ fn sam3_dir(var: Option<std::ffi::OsString>, config: Option<PathBuf>) -> Option<
     var.filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| config.map(|d| d.join("models").join("sam3")))
 }
 
+/// Where the Sneaky Erase model is kept: `$LIGHTCRAFT_FILL_DIR` if set, else `<config>/models/migan`.
+pub fn default_fill_dir() -> Option<PathBuf> {
+    fill_dir(std::env::var_os("LIGHTCRAFT_FILL_DIR"), config_dir())
+}
+
+/// [`default_fill_dir`] for a given override and config folder: a non-empty override wins.
+fn fill_dir(var: Option<std::ffi::OsString>, config: Option<PathBuf>) -> Option<PathBuf> {
+    var.filter(|v| !v.is_empty()).map(PathBuf::from).or_else(|| config.map(|d| d.join("models").join("migan")))
+}
+
 impl Session {
+    /// Look for the Sneaky Erase model in the shared default folder ([`default_fill_dir`]), and for the user's
+    /// download mirrors in `<config>/models/migan-mirrors.txt`.
+    pub fn with_default_fill_model(mut self) -> Self {
+        self.filler.dir = default_fill_dir();
+        self.filler.mirrors_file = config_dir().map(|d| d.join("models").join("migan-mirrors.txt"));
+        self
+    }
+
     /// Look for the SAM 3 model in the shared default folder ([`default_sam3_dir`]), for the user's
     /// download mirrors in `<config>/models/sam3-mirrors.txt` and for where it runs in
     /// `<config>/models/sam3-settings.json`.

@@ -119,6 +119,22 @@ fn every_interactive_node_has_a_name_in_every_view_and_tool() {
         let h = harness(ViewMode::Detail, right);
         problems.extend(audit(&h, &format!("Detail/{right:?}")));
     }
+    // the Remove panel with Sneaky Erase and one of its spots selected: its status line and Try Again
+    let mut h = harness(ViewMode::Detail, RightPanel::Remove);
+    h.state_mut().ui.tool = "sneakyErase".into();
+    h.state_mut().run("spot.add", serde_json::json!({"mode": "sneakyErase", "points": [[0.4, 0.4]], "size": 0.05})).expect("a Sneaky Erase spot");
+    h.run_steps(6);
+    let named = |h: &Harness<'_, LightcraftApp>, name: &str| {
+        h.root().children_recursive().map(|n| n.accesskit_node()).any(|n| n.label().as_deref() == Some(name) || n.value().as_deref() == Some(name))
+    };
+    assert!(named(&h, "Try Again"), "the selected Sneaky Erase spot offers Try Again");
+    assert!(named(&h, "Not filled: showing Content-Aware fill") || named(&h, "Filling…"), "the spot's status line is in the tree");
+    problems.extend(audit(&h, "Detail/Remove/sneakyErase"));
+    // the Sneaky Erase model dialog
+    let mut h = harness(ViewMode::Detail, RightPanel::Remove);
+    h.state_mut().offer_fill_download();
+    h.run_steps(6);
+    problems.extend(audit(&h, "dialog.fillModel"));
     // the dialogs: each a window with a title, every control in it named
     for dialog in [
         "dialog.export",
@@ -511,4 +527,64 @@ fn the_settings_filter_reads_the_tabs_without_touching_the_tree() {
     assert!(h.state().widgets.iter().any(|(id, _)| id.starts_with("settingsFound:")), "the filter lists what it found");
     assert_eq!(windows(&h), before, "reading the tabs adds no window to the tree");
     assert!(unnamed(&h) <= unnamed_before, "the filter and what it found are named: {} unnamed, {unnamed_before} before", unnamed(&h));
+}
+
+/// The Remove panel's Mode dropdown offers Sneaky Erase, named, before Content-Aware: Tab reaches
+/// the dropdown, Enter opens it, the arrow keys reach Sneaky Erase and Enter chooses it.
+#[test]
+fn sneaky_erase_mode_is_named_selectable_and_reachable_with_tab() {
+    let mut h = harness(ViewMode::Detail, RightPanel::Remove);
+    let mode_value = |h: &Harness<'_, LightcraftApp>| {
+        h.root()
+            .children_recursive()
+            .map(|n| n.accesskit_node())
+            .find(|n| n.role() == Role::ComboBox && n.label().as_deref() == Some("Mode"))
+            .and_then(|n| n.value())
+    };
+    assert_eq!(mode_value(&h).as_deref(), Some("Remove"), "the Mode dropdown shows Remove before Sneaky Erase is chosen");
+    let mut reached = false;
+    for _ in 0..300 {
+        h.key_press(egui::Key::Tab);
+        h.run_steps(1);
+        if h.root()
+            .children_recursive()
+            .map(|n| n.accesskit_node())
+            .any(|n| n.is_focused() && n.role() == Role::ComboBox && n.label().as_deref() == Some("Mode"))
+        {
+            reached = true;
+            break;
+        }
+    }
+    assert!(reached, "Tab reaches the Mode dropdown");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let selected = h
+        .root()
+        .children_recursive()
+        .map(|n| n.accesskit_node())
+        .find(|n| n.role() != Role::ComboBox && n.label().as_deref() == Some("Sneaky Erase"))
+        .map(|n| n.data().is_selected());
+    assert!(selected.is_some(), "the menu names Sneaky Erase");
+    assert_ne!(selected, Some(Some(true)), "not selected before it is chosen");
+    let mut order: Vec<String> = vec![];
+    for _ in 0..10 {
+        let focused =
+            h.root().children_recursive().map(|n| n.accesskit_node()).find(|n| n.is_focused() && n.role() != Role::ComboBox).and_then(|n| n.label());
+        if let Some(l) = focused {
+            if order.last() != Some(&l) {
+                order.push(l.clone());
+            }
+            if l == "Sneaky Erase" {
+                break;
+            }
+        }
+        h.key_press(egui::Key::ArrowDown);
+        h.run_steps(3);
+    }
+    assert_eq!(order.last().map(String::as_str), Some("Sneaky Erase"), "the arrow keys reach it: {order:?}");
+    assert!(!order.iter().any(|l| l == "Content-Aware"), "before Content-Aware: {order:?}");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    assert_eq!(mode_value(&h).as_deref(), Some("Sneaky Erase"), "chosen once activated");
+    assert_eq!(h.state().ui.tool, "sneakyErase");
 }

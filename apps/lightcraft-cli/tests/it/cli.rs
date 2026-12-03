@@ -1221,3 +1221,54 @@ fn denoise_serve_runs_tiles_for_another_computer() {
     let _ = child.wait();
     let _ = std::fs::remove_dir_all(&models);
 }
+
+/// Crash sweep (Sneaky Erase): a settings file whose Sneaky Erase spots carry hostile strokes or
+/// damaged stored fills renders (a damaged fill as Content-Aware fill) or is refused, and hostile
+/// `spot.add` strokes are refused or kept; nothing panics.
+#[test]
+fn hostile_sneaky_erase_settings_render_or_are_refused() {
+    let input = tmp("sneaky-hostile-in.png");
+    gradient_png(&input);
+    let good = json!({"model": "m", "rect": [0.4, 0.4, 0.6, 0.6], "w": 2, "h": 2, "data": "Y2DADgA="});
+    let with = |patch: Value| {
+        let mut f = good.clone();
+        for (k, v) in patch.as_object().into_iter().flatten() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    let mut without_w = good.clone();
+    without_w.as_object_mut().unwrap().remove("w");
+    let spot = |points: Value, size: Value, fill: Value| json!({"mode": "sneakyErase", "points": points, "size": size, "fill": fill});
+    let at = json!([{"x": 0.5, "y": 0.5}]);
+    let cases = [
+        spot(at.clone(), json!(0.05), with(json!({"w": 4294967295u32, "h": 4294967295u32}))),
+        spot(at.clone(), json!(0.05), with(json!({"data": "!!!"}))),
+        spot(at.clone(), json!(0.05), with(json!({"data": "A".repeat(1 << 20), "w": 1024, "h": 1024}))),
+        spot(at.clone(), json!(0.05), with(json!({"rect": [1e308, -1e308, -1e308, 1e308]}))),
+        spot(at.clone(), json!(0.05), with(json!({"grid": 99999, "data": ""}))),
+        spot(at.clone(), json!(0.05), without_w),
+        spot(at.clone(), json!(0.05), json!("not a fill")),
+        spot(json!([{"x": 1e308, "y": -1e308}]), json!(1e308), Value::Null),
+        spot(at.clone(), json!(-1), Value::Null),
+        spot(json!([]), json!(0.05), Value::Null),
+    ];
+    for (i, case) in cases.iter().enumerate() {
+        let settings = tmp(&format!("sneaky-hostile-{i}.json"));
+        std::fs::write(&settings, json!({"spots": [case]}).to_string()).unwrap();
+        let out = tmp(&format!("sneaky-hostile-{i}.png"));
+        let o = Command::new(binary())
+            .args(["render", input.to_str().unwrap(), "-o", out.to_str().unwrap(), "--settings", settings.to_str().unwrap()])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&o.stderr);
+        assert!(matches!(o.status.code(), Some(0 | 1)) && !stderr.contains("panicked"), "case {i}: {:?} {stderr}", o.status);
+    }
+    let script: String = [json!("x"), json!([]), json!([[0.5]]), json!([[1e308, -1e308]])]
+        .into_iter()
+        .map(|points| json!({"command": "spot.add", "params": {"mode": "sneakyErase", "points": points, "size": 1e308}}).to_string() + "\n")
+        .collect();
+    let (_, lines, err) = run_cli(&["--demo", "--keep-going", "--script", "-"], Some(&script));
+    assert!(!err.contains("panicked"), "{err}");
+    assert!(!lines.is_empty() || err.contains("spot.add"), "{lines:?} {err}");
+}

@@ -94,14 +94,21 @@ pub fn with_grid_interner<T>(map: HashMap<String, u32>, f: impl FnOnce() -> T) -
     })
 }
 
+/// The index `data` has in the shared grid table being written, if a snapshot write is running
+/// and the table holds it.
+pub(crate) fn interned(data: &str) -> Option<u32> {
+    if data.is_empty() {
+        return None;
+    }
+    INTERNER.with(|i| i.borrow().as_ref().and_then(|m| m.get(data).copied()))
+}
+
 impl Serialize for SegMask {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         // While a snapshot is being written with a shared grid table, a mask whose exact bytes
         // are in the table refers to it by index instead of repeating the blob (issue #2154).
-        if !self.data.is_empty()
-            && let Some(id) = INTERNER.with(|i| i.borrow().as_ref().and_then(|m| m.get(&self.data).copied()))
-        {
+        if let Some(id) = interned(&self.data) {
             let len = if self.rect.is_some() { 3 } else { 2 };
             let mut map = serializer.serialize_map(Some(len))?;
             map.serialize_entry("side", &self.side)?;
@@ -156,9 +163,9 @@ pub(crate) fn de_detail<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Se
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-use craft_mime::transfer::base64 as base64_encode;
+pub(crate) use craft_mime::transfer::base64 as base64_encode;
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut acc, mut bits) = (0u32, 0u32);
     let mut padded = false;

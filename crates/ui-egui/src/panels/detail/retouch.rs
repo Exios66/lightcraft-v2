@@ -36,6 +36,7 @@ pub(super) fn spot_under(bodies: &[(usize, bool, Vec<Pos2>, f32)], active: Optio
 pub(crate) fn spot_brush(tool: &str) -> Option<&'static str> {
     match tool {
         "remove" => Some("remove"),
+        "sneakyErase" => Some("sneakyErase"),
         "fill" => Some("fill"),
         "heal" => Some("heal"),
         "clone" => Some("clone"),
@@ -179,10 +180,11 @@ pub(super) fn remove_overlay(app: &mut LightcraftApp, ui: &mut egui::Ui, resp: &
         && let Some(mode) = brush
     {
         let pts: Vec<[f64; 2]> = points.iter().map(|q| [q.x, q.y]).collect();
-        let _ = app.run(
+        let r = app.run_typed(
             "spot.add",
             json!({"mode": mode, "points": pts, "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
         );
+        app.after_fill(ui.ctx(), r);
     }
 }
 
@@ -282,10 +284,11 @@ fn spot_keys(app: &mut LightcraftApp, ui: &mut egui::Ui, map: &CanvasMap, d: &De
         ui.painter().circle_stroke(q, r, Stroke::new(1.0, Color32::WHITE));
     }
     if keys.activated {
-        let _ = app.run(
+        let r = app.run_typed(
             "spot.add",
             json!({"mode": mode, "points": [[place.0, place.1]], "size": app.ui.remove_size, "feather": app.ui.remove_feather, "opacity": app.ui.remove_opacity}),
         );
+        app.after_fill(ui.ctx(), r);
         return true;
     }
     false

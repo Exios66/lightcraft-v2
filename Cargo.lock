@@ -4202,9 +4202,11 @@ dependencies = [
  "lightcraft-develop",
  "lightcraft-faces",
  "lightcraft-fetch",
+ "lightcraft-fill",
  "lightcraft-geocode",
  "lightcraft-geom",
  "lightcraft-gpu",
+ "lightcraft-inpaint",
  "lightcraft-lensdb",
  "lightcraft-merge",
  "lightcraft-meta",
@@ -4252,6 +4254,16 @@ dependencies = [
  "rustls-rustcrypto",
  "sha2",
  "webpki-roots",
+]
+
+[[package]]
+name = "lightcraft-fill"
+version = "0.22.0"
+dependencies = [
+ "candle-core",
+ "lightcraft-fetch",
+ "lightcraft-testkit",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

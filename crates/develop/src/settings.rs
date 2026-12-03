@@ -1241,6 +1241,48 @@ impl DevelopSettings {
     }
 }
 
+impl DevelopSettings {
+    /// Calls `f` with the data of every stored grid: each segmentation (as
+    /// [`DevelopSettings::visit_seg_masks`] reaches them) and each Sneaky Erase fill.
+    pub fn visit_grids(&self, f: &mut impl FnMut(&str)) {
+        self.visit_seg_masks(&mut |m| f(&m.data));
+        for fill in self.spots.iter().filter_map(|s| s.fill.as_ref()) {
+            f(&fill.data);
+        }
+    }
+
+    /// [`DevelopSettings::visit_grids`] with mutable access to each grid's data and table index.
+    pub fn visit_grids_mut(&mut self, f: &mut impl FnMut(&mut String, &mut Option<u32>)) {
+        self.visit_seg_masks_mut(&mut |m| f(&mut m.data, &mut m.grid));
+        for fill in self.spots.iter_mut().filter_map(|s| s.fill.as_mut()) {
+            f(&mut fill.data, &mut fill.grid);
+        }
+    }
+
+    /// Drops stored fills that do not belong (a spot that is not Sneaky Erase), claim too large a
+    /// grid, or come after the cumulative data passes [`crate::MAX_STORED_FILL_BYTES`]; the spots stay.
+    pub fn cap_stored_fills(&mut self) {
+        let mut total = 0usize;
+        for spot in &mut self.spots {
+            let keep = match &spot.fill {
+                None => continue,
+                Some(f) => {
+                    let side_ok = f.w as usize <= crate::MAX_FILL_SIDE && f.h as usize <= crate::MAX_FILL_SIDE;
+                    if spot.mode == SpotMode::SneakyErase && side_ok && total.saturating_add(f.data.len()) <= crate::MAX_STORED_FILL_BYTES {
+                        total += f.data.len();
+                        true
+                    } else {
+                        false
+                    }
+                }
+            };
+            if !keep {
+                spot.fill = None;
+            }
+        }
+    }
+}
+
 fn visit_shape(shape: &MaskShape, f: &mut impl FnMut(&crate::SegMask)) {
     match shape {
         MaskShape::Object { seg, detail, .. } => {
@@ -1297,6 +1339,9 @@ pub enum SpotMode {
     Clone,
     /// Content-aware: the spot is rebuilt from patches of its surroundings (no single source).
     Fill,
+    /// Learned erase: the fill a model computed is stored with the spot (`Spot::fill`).
+    #[serde(rename = "sneakyErase")]
+    SneakyErase,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1311,11 +1356,14 @@ pub struct Spot {
     pub opacity: f64,
     /// Source offset (normalized) from the target; None = auto (content-aware remove).
     pub source_offset: Option<Point>,
+    /// The stored model fill of a Sneaky Erase spot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<crate::StoredFill>,
 }
 
 impl Default for Spot {
     fn default() -> Self {
-        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None }
+        Self { mode: SpotMode::Remove, points: Vec::new(), size: 0.02, feather: 50.0, opacity: 100.0, source_offset: None, fill: None }
     }
 }
 

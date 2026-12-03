@@ -1,0 +1,4 @@
+# Python packages for tools/migan_reference.py (reference output for crates/fill/tests/it/main.rs).
+#   python3 -m venv .venv-migan && .venv-migan/bin/pip install -r tools/requirements-migan-reference.txt
+onnxruntime>=1.17
+numpy

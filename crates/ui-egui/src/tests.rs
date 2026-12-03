@@ -114,6 +114,7 @@ mod scan_probes;
 mod scroll;
 mod slider_reset;
 mod slideshow;
+mod sneaky_erase;
 mod solo_sections;
 mod space_hand;
 mod spot_stroke;

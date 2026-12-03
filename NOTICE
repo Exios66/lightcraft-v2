@@ -42,6 +42,20 @@ the facebook/sam3 checkpoint only when they choose to (in the app, or by hand), 
 License (https://github.com/facebookresearch/sam3/blob/main/LICENSE), a separate, non-OSI
 licence. See docs/ai-masks.md.
 
+crates/fill (lightcraft-fill) ports the MI-GAN generator of "MI-GAN: A Simple Baseline for Image
+Inpainting on Mobile Devices" (Andranik Sargsyan, Shant Navasardyan, Xingqian Xu and Humphrey
+Shi, ICCV 2023) from https://github.com/Picsart-AI-Research/MI-GAN (lib/model_zoo/
+migan_inference.py), Copyright (c) 2024 Picsart AI Research (PAIR), licensed under the MIT License
+(https://github.com/Picsart-AI-Research/MI-GAN/blob/main/LICENSE; its permission notice is the one
+in LICENSE-MIT). The port was modified by the LightCraft contributors (2026): translated from
+Python/PyTorch to Rust on candle; the ported file says so.
+
+The MI-GAN weights are not part of LightCraft and are never distributed with it. A user downloads
+migan.onnx only when they choose to (in the app, or by hand), from the authors' Hugging Face
+repository (https://huggingface.co/andraniksargsyan/migan, revision
+406830d0fa60666da0071c342ad2fbc8f30c5c64), Copyright (c) 2024 Picsart AI Research (PAIR), under
+the MIT License (https://github.com/Picsart-AI-Research/MI-GAN/blob/main/LICENSE-WEIGHTS).
+
 AI denoise weights are not part of LightCraft and are never distributed with it.
 The default build offers user-supplied models only. The optional rawnind-model
 feature offers a separately downloaded RawNIND UtNet2 Bayer checkpoint under

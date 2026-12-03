@@ -468,3 +468,100 @@ fn a_masked_photos_settings_share_with_its_last_step_after_a_long_history() {
     let last = p.history.last().unwrap();
     assert!(Arc::ptr_eq(&p.develop, &last.settings), "the photo's settings and its last step are one value");
 }
+
+/// Develop settings with one Sneaky Erase spot holding `fill`.
+fn settings_with_fill(fill: lightcraft_develop::StoredFill, exposure: f64) -> DevelopSettings {
+    let mut s = DevelopSettings::default();
+    s.light.exposure = exposure;
+    s.spots.push(lightcraft_develop::Spot {
+        mode: lightcraft_develop::SpotMode::SneakyErase,
+        points: vec![lightcraft_geom::Point::new(0.5, 0.5)],
+        fill: Some(fill),
+        ..Default::default()
+    });
+    s
+}
+
+fn sample_fill() -> lightcraft_develop::StoredFill {
+    lightcraft_develop::StoredFill {
+        model: "test".into(),
+        rect: [0.1, 0.1, 0.4, 0.4],
+        w: 8,
+        h: 8,
+        data: "QUJDREVGR0hJSktMTU5PUA==".repeat(8),
+        grid: None,
+    }
+}
+
+/// Two history steps over the same stored fill keep its data once in the snapshot and load back equal.
+#[test]
+fn snapshot_interns_stored_fills() {
+    let fill = sample_fill();
+    let id = PhotoId(1);
+    let add = Op::AddPhoto { photo: Box::new(Photo::new(id, Source::File { path: "/p/f.jpg".into() }, "f.jpg", "JPEG", 60, 40, "2026-01-01")) };
+    let mut ops = vec![add];
+    for i in 1..=2 {
+        let settings = Arc::new(settings_with_fill(fill.clone(), f64::from(i) * 0.1));
+        ops.push(Op::Batch {
+            ops: vec![
+                Op::SetDevelop { id, settings: settings.clone(), label: "Remove".into(), edited: Some(format!("t{i}")) },
+                Op::PushHistory { id, step: HistoryStep { label: "Remove".into(), settings } },
+            ],
+        });
+    }
+    let mut live = Catalog::new();
+    for op in &ops {
+        live.apply(op.clone()).unwrap();
+    }
+    let m = MemStore::new();
+    let (mut j, _, _) = open(&m);
+    j.append(&ops).unwrap();
+    j.snapshot(&live).unwrap();
+    drop(j);
+
+    let snap_bytes = m.get(SNAPSHOT).unwrap();
+    let body = std::str::from_utf8(&snap_bytes).unwrap();
+    assert_eq!(body.match_indices(&fill.data).count(), 1, "the fill's data is stored once for every step that shares it");
+    let v: serde_json::Value = serde_json::from_str(body).unwrap();
+    assert_eq!(v["catalog"]["grids"].as_array().unwrap().len(), 1);
+
+    let (_, loaded, report) = open(&m);
+    assert_eq!(report.repaired, Vec::<String>::new(), "{:?}", report.repaired);
+    let p = loaded.photo(id).unwrap();
+    assert_eq!(p.history.len(), 2);
+    for h in &p.history {
+        assert_eq!(h.settings.spots[0].fill.as_ref(), Some(&fill), "every step's fill is back inline");
+    }
+    assert_eq!(p.develop.spots[0].fill.as_ref(), Some(&fill));
+    assert_eq!(loaded.to_snapshot(), live.to_snapshot());
+}
+
+/// A fill reference past the table clears that spot's fill (an empty fill would render as a broken
+/// one) but keeps the spot, and the repair says so.
+#[test]
+fn a_dangling_fill_reference_clears_the_fill_and_keeps_the_spot() {
+    let fill = sample_fill();
+    let id = PhotoId(1);
+    let mut live = Catalog::new();
+    live.apply(Op::AddPhoto { photo: Box::new(Photo::new(id, Source::File { path: "/p/f.jpg".into() }, "f.jpg", "JPEG", 60, 40, "2026-01-01")) })
+        .unwrap();
+    live.apply(Op::SetDevelop { id, settings: Arc::new(settings_with_fill(fill.clone(), 0.3)), label: "Remove".into(), edited: Some("t".into()) })
+        .unwrap();
+    let inline = live.to_snapshot();
+    let body = inline.replacen(&format!("\"data\":\"{}\"", fill.data), "\"grid\":99", 1);
+    assert_ne!(body, inline, "the fill's data was replaced by a reference");
+    let m = MemStore::new();
+    m.set(
+        SNAPSHOT,
+        format!(
+            "{{\"format\":\"lightcraft-catalog\",\"version\":{VERSION},\"seq\":2,\"catalog\":{{\"grids\":[\"dHdv\"],{} }} }}\n",
+            &body[1..body.len() - 1]
+        )
+        .into_bytes(),
+    );
+    let (_, damaged, report) = open(&m);
+    assert!(report.repaired.iter().any(|r| r.contains("grid reference")), "{:?}", report.repaired);
+    let p = damaged.photo(id).unwrap();
+    assert_eq!(p.develop.spots.len(), 1, "the spot stays");
+    assert_eq!(p.develop.spots[0].fill, None, "the dangling fill is cleared");
+}

@@ -143,6 +143,12 @@ pub fn extract_groups(s: &DevelopSettings, groups: &[SettingsGroup]) -> Value {
             }
         }
     }
+    // a stored fill is made from its own photo's pixels: it never travels
+    if let Some(spots) = out.get_mut("spots").and_then(Value::as_array_mut) {
+        for spot in spots.iter_mut().filter_map(Value::as_object_mut) {
+            spot.remove("fill");
+        }
+    }
     Value::Object(out)
 }
 
@@ -966,5 +972,21 @@ mod tests {
         let mut ids: Vec<u32> = p.apply(&s, 1.0).masks.iter().map(|m| m.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, [1, 2, 3, u32::MAX]);
+    }
+
+    /// Presets, the clipboard and sync never hold pixels: a stored fill is the photo's own.
+    #[test]
+    fn extracted_spots_carry_no_stored_fill() {
+        let mut s = DevelopSettings {
+            spots: serde_json::from_value(json!([{"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.05, "feather": 50.0, "opacity": 100.0}]))
+                .unwrap(),
+            ..Default::default()
+        };
+        s.spots[0].fill = Some(crate::StoredFill::from_log_ratio("m", [0.4, 0.4, 0.6, 0.6], 2, 2, &[[0.1; 3]; 4]));
+        let v = extract_groups(&s, &[SettingsGroup::Spots]);
+        assert!(!v.to_string().contains("\"fill\""), "{v}");
+        let spot = &v["spots"][0];
+        assert_eq!(spot["mode"], "sneakyErase");
+        assert_eq!(spot["points"], json!([{"x": 0.5, "y": 0.5}]));
     }
 }
