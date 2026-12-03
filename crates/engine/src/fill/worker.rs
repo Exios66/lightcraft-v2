@@ -21,9 +21,9 @@ use std::time::Duration;
 use lightcraft_develop::{DevelopSettings, Spot, StoredFill};
 use lightcraft_fill::Inpaint;
 use lightcraft_pipeline::SourceInfo;
-use lightcraft_raster::Rgb32f;
 
 use crate::PhotoId;
+use crate::media::SourceRef;
 
 /// Unload the model after this long without a job.
 pub const IDLE_UNLOAD: Duration = Duration::from_secs(10 * 60);
@@ -34,9 +34,13 @@ pub struct Job {
     pub index: usize,
     /// The spot as it was when queued: the outcome applies only to a spot that still matches.
     pub spot: Spot,
-    /// What the stage the model sees is rendered from: the photo's source, its facts and the
-    /// settings (with the spot) at the time.
-    pub stage_input: (Arc<Rgb32f>, SourceInfo, DevelopSettings),
+    /// Where the photo's full-size source comes from: the worker decodes it (never the session's
+    /// thread) and drops it when the job ends.
+    pub source: SourceRef,
+    /// The photo's facts when queued (the decoder's own, when it has them, win).
+    pub info: SourceInfo,
+    /// The settings (with the spot) at the time: what the stage the model sees is rendered from.
+    pub settings: DevelopSettings,
     /// The model to use instead of loading one from `dir` (tests).
     pub model: Option<Arc<dyn Inpaint>>,
     /// Where the model's weights are.
@@ -230,6 +234,7 @@ fn run_job(loaded: &mut Loaded, job: &Job) -> Result<StoredFill, String> {
         },
         (None, None) => return Err("no folder is set for the Sneaky Erase model".into()),
     };
-    let (src, info, settings) = &job.stage_input;
-    super::fill_from(&*model, src, info, settings, job.index, job.budget)
+    let decoded = job.source.load_source()?;
+    let info = decoded.info_or(job.info.clone());
+    super::fill_from(&*model, &decoded.image, &info, &job.settings, job.index, job.budget)
 }

@@ -419,6 +419,13 @@ pub(crate) fn fill_from(
     Ok(fill)
 }
 
+/// Whether settings JSON `partial` (what a paste, sync or preset writes) brings Sneaky Erase spots,
+/// which [`Session::fill_pending`] then fills on the photos it was written to.
+pub(crate) fn brings_sneaky_spots(partial: &Value) -> bool {
+    let sneaky = serde_json::to_value(SpotMode::SneakyErase).unwrap_or_default();
+    partial.get("spots").and_then(Value::as_array).is_some_and(|spots| spots.iter().any(|sp| sp.get("mode") == Some(&sneaky)))
+}
+
 /// What [`Session::fill_pending`] made of the spots it found.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FillSummary {
@@ -472,7 +479,8 @@ impl Session {
     }
 
     /// Fill every Sneaky Erase spot that has no fill yet on each of `ids` (the photos a paste, sync
-    /// or preset just wrote to: copied spots never carry the source photo's fill). Photos and
+    /// or preset that brought Sneaky Erase spots just wrote to, [`brings_sneaky_spots`]: copied
+    /// spots never carry the source photo's fill). Photos and
     /// spots that need nothing are skipped; a missing model leaves the spots rendering as Fill.
     /// What happened is in the summary, for the command's result.
     pub fn fill_pending(&mut self, ids: &[PhotoId]) -> FillSummary {
@@ -519,18 +527,18 @@ impl Session {
         if budget == 0 {
             return failed(TOO_MANY);
         }
-        let src = match self.source_now(id, SourceLevel::Full) {
-            Ok(s) => s,
-            Err(e) => return (FillOutcome::Failed(e), None),
-        };
-        let info = self.source_info(id);
         #[cfg(not(target_arch = "wasm32"))]
         if self.filler.background {
+            // (the worker decodes the photo: a paste onto a burst neither freezes this thread nor
+            // keeps every decoded photo while its job waits)
+            let Some(photo) = self.catalog.photo(id).cloned() else { return failed("no such photo") };
             let job = worker::Job {
                 photo: id,
                 index,
                 spot,
-                stage_input: (src, info, dd.clone()),
+                source: self.media.source_ref(&photo, SourceLevel::Full),
+                info: self.source_info(id),
+                settings: dd.clone(),
                 model: self.filler.model.clone(),
                 dir: self.filler.dir.clone(),
                 budget,
@@ -543,6 +551,11 @@ impl Session {
                 Err(e) => (FillOutcome::Failed(e), None),
             };
         }
+        let src = match self.source_now(id, SourceLevel::Full) {
+            Ok(s) => s,
+            Err(e) => return (FillOutcome::Failed(e), None),
+        };
+        let info = self.source_info(id);
         // (on the calling thread: nobody waits on a worker where nothing polls)
         let model = match self.filler.model() {
             Ok(m) => m,

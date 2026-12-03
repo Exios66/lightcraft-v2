@@ -603,3 +603,42 @@ fn a_burst_of_updates_to_one_stroke_runs_the_model_for_the_newest_only() {
     let p = sp.points[0];
     assert!(r[0] <= p.x && p.x <= r[2] && r[1] <= p.y && p.y <= r[3], "{r:?} misses the stroke at {p:?}");
 }
+
+#[test]
+fn a_background_fill_decodes_the_photo_on_the_worker() {
+    use crate::media::SourceLevel;
+    let mut s = background();
+    let id = s.active().unwrap();
+    assert!(!s.media.has_source(id, SourceLevel::Full), "the test needs a photo not decoded yet");
+    let r = s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    assert_eq!(r["fill"], "queued", "{r}");
+    assert!(!s.media.has_source(id, SourceLevel::Full), "the full-size photo was decoded on the calling thread");
+    settle(&mut s);
+    assert!(spots(&s)[0].fill.is_some(), "the worker made the fill");
+}
+
+#[test]
+fn a_paste_or_sync_that_carries_no_spots_makes_no_fills() {
+    let mut s = Session::with_demo();
+    let model = Arc::new(Broken(Default::default()));
+    s.filler.set_model_for_tests(model.clone());
+    let a = s.active().unwrap();
+    let b = s.catalog.photos().map(|p| p.id).find(|id| *id != a).unwrap();
+    // B has a stroke of its own that is still waiting for its fill
+    let mut d = (*s.develop_of(b).unwrap()).clone();
+    d.spots.push(lightcraft_develop::Spot {
+        mode: lightcraft_develop::SpotMode::SneakyErase,
+        points: vec![lightcraft_geom::Point::new(0.5, 0.5)],
+        size: 0.03,
+        ..Default::default()
+    });
+    s.set_develop(b, d, "seed").unwrap();
+    s.selection = crate::Selection { ids: vec![a, b], active: Some(a) };
+    let r = s.execute("develop.sync", &json!({"groups": ["light"]})).unwrap();
+    assert!(r.get("fills").is_none(), "{r}");
+    s.execute("develop.copy", &json!({"groups": ["light"]})).unwrap();
+    s.selection = crate::Selection::single(b);
+    let r = s.execute("develop.paste", &json!({})).unwrap();
+    assert!(r.get("fills").is_none(), "{r}");
+    assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 0, "a command that wrote no spots ran the model");
+}
