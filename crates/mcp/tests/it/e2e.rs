@@ -457,3 +457,68 @@ fn a_batch_edit_recipe_is_reachable_over_mcp() {
     assert!(import["params"].as_str().unwrap().contains("recipe?: [{id:"), "{import}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Crash sweep (Sneaky Erase): hostile strokes and stored fills, given to `spot.add` and in settings
+/// JSON (`develop.merge`), are refused or rendered (a damaged fill renders as Content-Aware fill);
+/// the server never panics and the photo still renders afterwards.
+#[test]
+fn hostile_sneaky_erase_inputs_are_refused_or_rendered() {
+    let mut server = Server::new(Box::new(Headless::demo()));
+    let sneaky = |points: Value, size: Value| json!({"mode": "sneakyErase", "points": points, "size": size});
+    let many: Vec<Value> = (0..5000).map(|i| json!([(i % 100) as f64 / 100.0, (i / 100) as f64 / 50.0])).collect();
+    let adds = [
+        sneaky(json!("x"), json!(0.03)),
+        sneaky(json!([]), json!(0.03)),
+        sneaky(json!([[0.5]]), json!(0.03)),
+        sneaky(json!([["a", "b"]]), json!(0.03)),
+        sneaky(json!([[1e308, -1e308]]), json!(0.03)),
+        sneaky(json!([[0.5, 0.5]]), json!(1e308)),
+        sneaky(json!([[0.5, 0.5]]), json!(-1)),
+        sneaky(json!([[0.5, 0.5]]), json!("big")),
+        sneaky(json!(many), json!(0.2)),
+    ];
+    // (a 2 × 2 fill of zero stops, as stored: deflated and base64 encoded)
+    let good = json!({"model": "m", "rect": [0.4, 0.4, 0.6, 0.6], "w": 2, "h": 2, "data": "Y2DADgA="});
+    let with = |patch: Value| {
+        let mut f = good.clone();
+        for (k, v) in patch.as_object().into_iter().flatten() {
+            f[k] = v.clone();
+        }
+        f
+    };
+    let mut without_w = good.clone();
+    without_w.as_object_mut().unwrap().remove("w");
+    let fills = [
+        with(json!({"w": 4294967295u32, "h": 4294967295u32})),
+        with(json!({"w": 0})),
+        with(json!({"data": "!!!"})),
+        with(json!({"data": "A".repeat(1 << 20), "w": 1024, "h": 1024})),
+        with(json!({"rect": [1e308, -1e308, -1e308, 1e308]})),
+        with(json!({"rect": [0.0, 0.0]})),
+        with(json!({"grid": 99999, "data": ""})),
+        without_w,
+        json!("not a fill"),
+        json!(5),
+    ];
+    let mut msgs = Vec::new();
+    for (i, a) in adds.iter().enumerate() {
+        msgs.push(call(100 + i as u64, "run_command", json!({"command": "spot.add", "params": a})));
+    }
+    for (i, f) in fills.iter().enumerate() {
+        let spot = json!({"mode": "sneakyErase", "points": [{"x": 0.5, "y": 0.5}], "size": 0.05, "fill": f});
+        msgs.push(call(200 + i as u64, "run_command", json!({"command": "develop.merge", "params": {"settings": {"spots": [spot]}}})));
+        msgs.push(call(300 + i as u64, "render_photo", json!({"size": 128})));
+    }
+    let hostile_spot = json!({"mode": "sneakyErase", "points": [{"x": 1e308, "y": -1e308}], "size": 1e308});
+    msgs.push(call(400, "run_command", json!({"command": "develop.merge", "params": {"settings": {"spots": [hostile_spot]}}})));
+    msgs.push(call(401, "run_command", json!({"command": "spot.refill", "params": {"index": 0}})));
+    msgs.push(call(402, "render_photo", json!({"size": 128})));
+    let replies = session(&mut server, &msgs);
+    assert_eq!(replies.len(), msgs.len(), "every call is answered");
+    for r in &replies {
+        assert!(r["error"].is_null(), "a protocol error, not a tool result: {r}");
+        if r["id"].as_u64().is_some_and(|id| id >= 300 && id < 400 || id == 402) {
+            assert_eq!(r["result"]["isError"], false, "the photo no longer renders: {r}");
+        }
+    }
+}
