@@ -77,6 +77,7 @@ lightcraft-fetch = { path = "crates/fetch" }
 # HEIC/HEIF: the shared decoder (moved from crates/heif; craft-libs#784).
 craft-heif = { git = "https://github.com/storytold/craft-libs", rev = "1507e63e6a8d79daacc14c1203992bdb01f95a70", default-features = false }
 lightcraft-segment = { path = "crates/segment" }
+lightcraft-fill = { path = "crates/fill" }
 lightcraft-geocode = { path = "crates/geocode" }
 lightcraft-slideshow = { path = "crates/slideshow" }
 lightcraft-testkit = { path = "crates/testkit" }
