@@ -112,6 +112,17 @@ fn every_interactive_node_has_a_name_in_every_view_and_tool() {
         let h = harness(ViewMode::Detail, right);
         problems.extend(audit(&h, &format!("Detail/{right:?}")));
     }
+    // the Remove panel with Sneaky Erase and one of its spots selected: its status line and Try Again
+    let mut h = harness(ViewMode::Detail, RightPanel::Remove);
+    h.state_mut().ui.tool = "sneakyErase".into();
+    h.state_mut().run("spot.add", serde_json::json!({"mode": "sneakyErase", "points": [[0.4, 0.4]], "size": 0.05})).expect("a Sneaky Erase spot");
+    h.run_steps(6);
+    let named = |h: &Harness<'_, LightcraftApp>, name: &str| {
+        h.root().children_recursive().map(|n| n.accesskit_node()).any(|n| n.label().as_deref() == Some(name) || n.value().as_deref() == Some(name))
+    };
+    assert!(named(&h, "Try Again"), "the selected Sneaky Erase spot offers Try Again");
+    assert!(named(&h, "Not filled: showing Content-Aware fill") || named(&h, "Filling…"), "the spot's status line is in the tree");
+    problems.extend(audit(&h, "Detail/Remove/sneakyErase"));
     // the Sneaky Erase model dialog
     let mut h = harness(ViewMode::Detail, RightPanel::Remove);
     h.state_mut().offer_fill_download();
