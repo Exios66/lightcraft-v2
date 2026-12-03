@@ -313,6 +313,8 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
     // brush settings; with a spot selected they edit that spot too
     let sel = app.session.active_spot.and_then(|i| d.spots.get(i).map(|sp| (i, sp.clone())));
     let sp_sneaky = sel.as_ref().is_some_and(|(_, sp)| sp.mode == lightcraft_develop::SpotMode::SneakyErase);
+    // (a fill that does not decode renders as Content-Aware fill: the spot counts as unfilled)
+    let sp_filled = sel.as_ref().is_some_and(|(_, sp)| sp.fill.as_ref().is_some_and(|f| fill_decodes(ui.ctx(), f)));
     if let Some((i, sp)) = &sel {
         (app.ui.remove_size, app.ui.remove_feather, app.ui.remove_opacity) = (sp.size as f32, sp.feather as f32, sp.opacity as f32);
         divider(ui);
@@ -373,7 +375,8 @@ pub(super) fn remove(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
                 if text_button(ui, "spotRefresh", crate::i18n::tr("Refresh Source (/)"), false).clicked() {
                     let _ = app.run("spot.refreshSource", json!({}));
                 }
-                if sp_sneaky && text_button(ui, "spotRefill", crate::i18n::tr("Try Again"), false).clicked() {
+                // (only while it has no fill: the model makes the same fill again from the same pixels)
+                if sp_sneaky && !sp_filled && text_button(ui, "spotRefill", crate::i18n::tr("Try Again"), false).clicked() {
                     let r = app.run_typed("spot.refill", json!({}));
                     app.after_fill(ui.ctx(), r);
                 }
@@ -500,4 +503,20 @@ pub(super) fn red_eye(app: &mut LightcraftApp, ui: &mut egui::Ui, id: PhotoId) {
             }
         });
     });
+}
+
+/// Whether a Sneaky Erase spot's stored fill decodes, as the renderer checks it
+/// ([`lightcraft_develop::StoredFill::log_ratio`]); remembered per fill, so the panel does not
+/// inflate it every frame.
+fn fill_decodes(ctx: &egui::Context, fill: &lightcraft_develop::StoredFill) -> bool {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (&fill.data, fill.w, fill.h, fill.rect.map(f64::to_bits), fill.grid).hash(&mut h);
+    let key = egui::Id::new(("sneaky-fill-decodes", h.finish()));
+    if let Some(ok) = ctx.data(|d| d.get_temp::<bool>(key)) {
+        return ok;
+    }
+    let ok = fill.log_ratio().is_some();
+    ctx.data_mut(|d| d.insert_temp(key, ok));
+    ok
 }

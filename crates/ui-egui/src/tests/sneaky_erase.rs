@@ -63,3 +63,31 @@ fn a_sync_without_the_model_offers_the_download() {
     assert!(matches!(h.app.ui.dialog, Some(Dialog::FillModel { .. })), "{:?}", h.app.ui.dialog);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Try Again (making the fill again) is offered for a Sneaky Erase spot without a usable fill only:
+/// the model makes the same fill again from the same pixels.
+#[test]
+fn try_again_is_offered_for_an_unfilled_spot_only() {
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    app.session.filler.dir = Some(std::env::temp_dir().join(format!("lc-sneaky-retry-{}", std::process::id())));
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    for (method, params) in [("ui.set", json!({"view": "detail"})), ("engine.execute", json!({"command": "panel.remove"}))] {
+        let r = h.request(method, params, T);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    let id = h.app.session.active().expect("active photo");
+    h.app.session.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.5, 0.5]], "size": 0.03})).unwrap();
+    let mut with_fill = |h: &mut Headless, fill: Option<lightcraft_develop::StoredFill>| {
+        let mut d = (*h.app.session.develop_of(id).unwrap()).clone();
+        d.spots[0].fill = fill;
+        h.app.session.set_develop(id, d, "test").unwrap();
+        h.step();
+        h.step();
+        h.app.widgets.iter().any(|(w, _)| w == "button:spotRefill")
+    };
+    let good = lightcraft_develop::StoredFill::from_log_ratio("test", [0.45, 0.45, 0.55, 0.55], 2, 2, &[[0.0; 3]; 4]);
+    assert!(with_fill(&mut h, None), "an unfilled spot offers Try Again");
+    assert!(!with_fill(&mut h, Some(good.clone())), "a filled spot offers Try Again");
+    let damaged = lightcraft_develop::StoredFill { data: "!!".into(), ..good };
+    assert!(with_fill(&mut h, Some(damaged)), "a spot whose fill does not decode offers Try Again");
+}
