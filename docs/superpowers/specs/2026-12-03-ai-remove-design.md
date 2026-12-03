@@ -1,6 +1,6 @@
 # AI fill for the Remove tool — design
 
-Status: draft for review · Branch: `jjb` (from `main` at f3aa598)
+Status: for approval · Branch: `jjb` (from `main` at f3aa598)
 
 ## Why
 
@@ -69,7 +69,10 @@ Her areas lean **small to medium**; large areas happen but are the minority.
 - Weights licence must allow download-and-run by users (see *Licences* below).
 - Feature names: our own words, no Adobe product / feature names (rule 22).
 - Accessibility (rule 21): the new controls are keyboard reachable, named, and announce results.
-- One concern per PR (rule 8): the work lands on `jjb` as a series of reviewable commits / PRs.
+- `jjb` is a **long-lived line for her own use and is never merged into `main`** (operator's
+  decision). It stays compatible with `main` by merging `main` in from time to time; each build step
+  is still one reviewable commit (rule 8 in spirit). Because nothing reaches `main`, an unfinished
+  step never ships, but every commit on `jjb` should still build and pass checks.
 
 ## Approaches considered
 
@@ -210,12 +213,10 @@ read).
 
 - **MI-GAN is clear to use.** Its weights are downloaded on request, and the licence is shown before
   download, as with SAM 3.
-- **LaMa is blocked until its weights licence is settled.** Options: (a) ask the authors (GitHub
-  issue / email) to state a licence for the checkpoints; (b) proceed on the uploaders' Apache-2.0
-  tags with the ambiguity disclosed (not recommended: rule 26 says a licence not on
-  `standards/licences.md` needs an RFC first); (c) substitute a model whose weights licence is
-  stated, if one is found. Until then the build order runs MI-GAN first, and the large-area slot
-  falls back to MI-GAN at a larger context plus detail recovery.
+- **LaMa waits for its authors (operator's decision).** We build on MI-GAN first and ask the LaMa
+  authors (an issue on `advimman/lama`) to state a licence for the checkpoints. LaMa is added only
+  once they do. Until then the large-area slot uses MI-GAN at a larger context plus detail
+  recovery.
 - Neither project says its training dataset restricts the weights. Whether Places365's terms reach
   trained weights is a legal question this document doesn't settle.
 
@@ -254,8 +255,12 @@ Settled by the author (marked as such so they can be overridden):
 
 - **Feature and mode names** (rule 22: our own words). Placeholders above: *Rebuild*, *Remove
   everywhere*. Her preference matters here.
-- The scope change (generative-remove rows marked out of scope) should be stated plainly in the
-  first PR.
+- The LaMa weights licence (asked of the authors; see *Licences*).
+- **Benchmark photos (operator: decide later).** The tuning loop starts on our own or permissively
+  licensed photos; whether some of her photos are used privately is revisited once the first
+  version works. Her photos never go into git.
+- The scope change (generative-remove rows marked out of scope on `main`) is recorded in this
+  branch's parity checklist.
 
 ## Left to the builder
 
