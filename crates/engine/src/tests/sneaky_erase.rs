@@ -679,3 +679,21 @@ fn a_fill_on_bright_surroundings_is_as_bright_as_its_ring() {
         assert!(worst < 0.05, "on a scene at {level} the fill is {worst} stops off its surroundings");
     }
 }
+
+#[test]
+fn a_queued_fill_finds_its_stroke_after_an_earlier_one_is_deleted() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    let (open, calls) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicUsize::new(0)));
+    let mut s = Session::with_demo();
+    s.filler.set_model_for_tests(Arc::new(Gated { open: open.clone(), calls }));
+    s.filler.background = true;
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.3, 0.5]], "size": 0.03})).unwrap();
+    s.execute("spot.add", &json!({"mode": "sneakyErase", "points": [[0.7, 0.5]], "size": 0.03})).unwrap();
+    s.execute("spot.delete", &json!({"index": 0})).unwrap();
+    open.store(true, SeqCst);
+    settle(&mut s);
+    let left = spots(&s);
+    assert_eq!(left.len(), 1);
+    assert!((left[0].points[0].x - 0.7).abs() < 1e-9);
+    assert!(left[0].fill.is_some(), "the second stroke lost its fill when the first was deleted");
+}

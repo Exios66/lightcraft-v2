@@ -587,8 +587,8 @@ impl Session {
     }
 
     /// Apply the fills the worker has made since the last call: each is one history step
-    /// ("Sneaky Erase"), and only if spot `index` of the photo still is the Sneaky Erase spot it was
-    /// made for (same points, size and mode); otherwise it is dropped. Keeps one activity-stack
+    /// ("Sneaky Erase"), and only if the photo still has the Sneaky Erase spot it was made for (same
+    /// points, size and mode, at any index); otherwise it is dropped. Keeps one activity-stack
     /// entry while fills are queued (its cancel drops the queue). Call it every frame.
     pub fn fill_poll(&mut self) -> crate::segment::Polled {
         #[cfg(not(target_arch = "wasm32"))]
@@ -625,32 +625,34 @@ impl Session {
             Ok(None) => return,
             Err(e) => {
                 // (only if the stroke is still there: a message about a deleted one is noise)
-                if self.fill_target(&o.photo, o.index, &o.spot).is_some() {
+                if self.fill_target(&o.photo, &o.spot).is_some() {
                     polled.messages.push(e);
                 }
                 return;
             }
         };
-        let Some(dd) = self.fill_target(&o.photo, o.index, &o.spot) else { return };
+        let Some((dd, index)) = self.fill_target(&o.photo, &o.spot) else { return };
         let mut next = (*dd).clone();
         let others: usize =
-            next.spots.iter().enumerate().filter(|(i, _)| *i != o.index).filter_map(|(_, s)| s.fill.as_ref()).map(|f| f.data.len()).sum();
+            next.spots.iter().enumerate().filter(|(i, _)| *i != index).filter_map(|(_, s)| s.fill.as_ref()).map(|f| f.data.len()).sum();
         if others.saturating_add(fill.data.len()) > MAX_STORED_FILL_BYTES {
             return polled.messages.push(TOO_MANY.into());
         }
-        next.spots[o.index].fill = Some(fill);
+        next.spots[index].fill = Some(fill);
         match self.set_develop(o.photo, next, "Sneaky Erase") {
             Ok(()) => polled.changed = true,
             Err(e) => polled.messages.push(e.to_string()),
         }
     }
 
-    /// The photo's settings, if spot `index` still is `spot` (a Sneaky Erase spot with the same
-    /// points, size and mode).
+    /// The photo's settings and where `spot` (a Sneaky Erase spot: its points, size and mode) is in
+    /// them now, at whatever index (strokes before it may have been deleted, or a step undone): the
+    /// first such spot without a fill, else the first such spot.
     #[cfg(not(target_arch = "wasm32"))]
-    fn fill_target(&self, photo: &PhotoId, index: usize, spot: &Spot) -> Option<Arc<DevelopSettings>> {
+    fn fill_target(&self, photo: &PhotoId, spot: &Spot) -> Option<(Arc<DevelopSettings>, usize)> {
         let dd = self.develop_of(*photo)?;
-        let now = dd.spots.get(index)?;
-        (now.mode == SpotMode::SneakyErase && now.mode == spot.mode && now.points == spot.points && now.size == spot.size).then_some(dd)
+        let same = |now: &Spot| now.mode == SpotMode::SneakyErase && now.mode == spot.mode && now.points == spot.points && now.size == spot.size;
+        let index = dd.spots.iter().position(|now| same(now) && now.fill.is_none()).or_else(|| dd.spots.iter().position(same))?;
+        Some((dd, index))
     }
 }

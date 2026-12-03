@@ -57,7 +57,7 @@ pub struct Job {
 /// A finished job: the fill, or why there is none.
 pub struct Outcome {
     pub photo: PhotoId,
-    pub index: usize,
+    /// The spot the fill is for (found by its stroke, wherever it is now).
     pub spot: Spot,
     pub result: Result<Option<StoredFill>, String>,
 }
@@ -213,7 +213,7 @@ fn run(rx: &mpsc::Receiver<Job>, shared: &Shared, idle: Duration) {
             });
             shared.loaded.store(loaded.is_some() || job.model.is_some(), Ordering::SeqCst);
             if live(&job) {
-                let _ = job.reply.send(Outcome { photo: job.photo, index: job.index, spot: job.spot.clone(), result: result.map(Some) });
+                let _ = job.reply.send(Outcome { photo: job.photo, spot: job.spot.clone(), result: result.map(Some) });
             }
         }
         shared.forget(&job);
