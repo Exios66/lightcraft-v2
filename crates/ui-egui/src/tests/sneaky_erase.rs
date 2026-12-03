@@ -121,3 +121,38 @@ fn installing_the_model_fills_the_strokes_made_without_it() {
     assert!(toast.contains("Sneaky Erase model:"), "the stroke made without the model was not filled: {toast:?}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// After Not Now the download is not offered again on each stroke (the toast still says why the
+/// stroke shows Content-Aware fill).
+#[test]
+fn not_now_stops_the_offer_for_later_strokes() {
+    let dir = std::env::temp_dir().join(format!("lc-sneaky-not-now-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut app = LightcraftApp::new(lightcraft_engine::Session::with_demo(), Services { png: None, ..Default::default() });
+    app.session.filler.dir = Some(dir.clone());
+    let mut h = Headless::new(app, [1200.0, 800.0], 1.0);
+    for (method, params) in [("ui.set", json!({"view": "detail"})), ("engine.execute", json!({"command": "panel.remove"}))] {
+        let r = h.request(method, params, T);
+        assert_eq!(r["ok"], true, "{r}");
+    }
+    h.app.ui.tool = "sneakyErase".into();
+    h.step();
+    let stroke = |h: &mut Headless, x: f64| {
+        let r = h.request("ui.pointer", json!({"events": [{"kind": "down", "x": x, "y": 0.4}, {"kind": "up", "x": x, "y": 0.4}]}), T);
+        assert_eq!(r["ok"], true, "{r}");
+        h.step();
+    };
+    stroke(&mut h, 0.4);
+    assert!(matches!(h.app.ui.dialog, Some(Dialog::FillModel { .. })), "{:?}", h.app.ui.dialog);
+    let r = h.request("ui.clickWidget", json!({"id": "button:dialogCancel"}), T);
+    assert_eq!(r["ok"], true, "{r}");
+    h.step();
+    assert!(h.app.ui.dialog.is_none(), "{:?}", h.app.ui.dialog);
+    h.app.ui.toast = None;
+    stroke(&mut h, 0.6);
+    let id = h.app.session.active().expect("active photo");
+    assert_eq!(h.app.session.develop_of(id).unwrap_or_default().spots.len(), 2, "the second stroke is a spot");
+    assert!(h.app.ui.dialog.is_none(), "the download was offered again: {:?}", h.app.ui.dialog);
+    assert!(h.app.ui.toast.is_some(), "the second stroke says the model is missing");
+    let _ = std::fs::remove_dir_all(dir);
+}

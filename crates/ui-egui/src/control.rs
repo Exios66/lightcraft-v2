@@ -468,6 +468,9 @@ pub fn handle(app: &mut LightcraftApp, ctx: &egui::Context, req: &ControlRequest
             if matches!(app.ui.dialog, Some(crate::state::Dialog::Import { .. })) {
                 app.renderer.forget_imports();
             }
+            if let Some(d) = app.ui.dialog.clone() {
+                app.fill_offer_closed(&d);
+            }
             app.ui.dialog = None;
             ok(Value::Null)
         }

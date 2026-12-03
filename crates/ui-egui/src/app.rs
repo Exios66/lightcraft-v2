@@ -76,6 +76,7 @@ impl LightcraftApp {
             pointer_cleanup: false,
             drop_hover: vec![],
             drop_pending: vec![],
+            fill_offer_declined: false,
             copied: None,
             pending_picks: vec![],
             missing: Default::default(),
@@ -674,9 +675,12 @@ impl LightcraftApp {
         }
     }
 
-    /// A Sneaky Erase fill could not be made for want of the model: offer it and say so.
+    /// A Sneaky Erase fill could not be made for want of the model: offer it (unless it was turned
+    /// down this session) and say so.
     fn fill_model_missing(&mut self) {
-        self.offer_fill_download();
+        if !self.fill_offer_declined {
+            self.offer_fill_download();
+        }
         let now = self.tick_now();
         self.ui.toast = Some((crate::i18n::tr("Sneaky Erase model not installed: used Content-Aware fill").to_string(), now + TOAST_SECONDS, None));
     }
@@ -685,6 +689,15 @@ impl LightcraftApp {
     fn fill_failed(&mut self, why: Option<&str>) {
         let now = self.tick_now();
         self.ui.toast = Some((why.unwrap_or("the fill failed").to_string(), now + 6.0, None));
+    }
+
+    /// The Sneaky Erase dialog `dlg` was closed without its download: when it offered one (the model
+    /// is not installed or downloading), strokes stop offering it for the rest of the session.
+    pub(crate) fn fill_offer_closed(&mut self, dlg: &state::Dialog) {
+        let filler = &self.session.filler;
+        if matches!(dlg, state::Dialog::FillModel { .. }) && !filler.installed() && !filler.download_status().running {
+            self.fill_offer_declined = true;
+        }
     }
 
     /// Open the dialog offering the Sneaky Erase download (never downloads by itself).

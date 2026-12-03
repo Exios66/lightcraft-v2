@@ -380,6 +380,10 @@ pub fn show(app: &mut LightcraftApp, ctx: &egui::Context, blocked: bool) {
     if !raw_blocked && ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !crate::widgets::escape_taken(ctx) {
         close = true;
     }
+    // (closed before any confirm: Not Now, Esc or a click outside)
+    if close {
+        app.fill_offer_closed(&dlg);
+    }
     if !raw_blocked && confirm {
         close |= confirmed(app, ctx, &mut dlg);
     }

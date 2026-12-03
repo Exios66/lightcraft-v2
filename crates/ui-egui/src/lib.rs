@@ -249,6 +249,8 @@ pub struct LightcraftApp {
     drop_hover: Vec<String>,
     /// Files the control channel dropped: delivered as `dropped_files` on the next frame.
     drop_pending: Vec<String>,
+    /// The Sneaky Erase download was turned down (Not Now): strokes no longer offer it this session.
+    pub(crate) fill_offer_declined: bool,
     /// The text the UI last put on the clipboard (`ui.inspect` → `copied`).
     pub copied: Option<String>,
     /// Native file dialogs up for commands (`pick`): each command runs again when its closes.
