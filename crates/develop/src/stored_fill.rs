@@ -18,9 +18,15 @@ const SCALE: f32 = 256.0;
 /// `i16` little endian, deflated and base64 encoded.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct StoredFill {
+    // (a damaged fill missing a field reads with its default, which never decodes: only that fill
+    // is lost, not the settings document around it)
+    #[serde(default)]
     pub model: String,
+    #[serde(default)]
     pub rect: [f64; 4],
+    #[serde(default)]
     pub w: u32,
+    #[serde(default)]
     pub h: u32,
     /// The grid's bytes, unless this is a reference into the snapshot's shared grid table
     /// (`grid` is set and `data` is empty), as for `SegMask`.
@@ -114,6 +120,21 @@ mod tests {
         let f = StoredFill::from_log_ratio("t", [0.0, 0.0, 1.0, 1.0], 1, 1, &[[100.0, -100.0, f32::NAN]]);
         let v = f.log_ratio().unwrap()[0];
         assert!(v[0] > 0.0 && v[0] <= MAX_STOPS && v[1] < 0.0 && v[1] >= -MAX_STOPS && v[2].is_finite());
+    }
+
+    #[test]
+    fn a_fill_missing_its_size_loses_only_itself() {
+        let ok = StoredFill::from_log_ratio("t", [0.4, 0.4, 0.6, 0.6], 2, 2, &[[0.0; 3]; 4]);
+        let mut fill = serde_json::to_value(&ok).unwrap();
+        fill.as_object_mut().unwrap().remove("w");
+        let doc = serde_json::json!({
+            "light": {"exposure": 1.25},
+            "spots": [{"mode": "sneakyErase", "points": [{"x": 0.5, "y": 0.5}], "size": 0.05, "fill": fill}],
+        });
+        let s = crate::DevelopSettings::from_json(&doc).expect("the settings parse");
+        assert_eq!(s.light.exposure, 1.25, "the other edits are kept");
+        assert_eq!(s.spots.len(), 1, "the spot is kept");
+        assert!(s.spots[0].fill.as_ref().is_none_or(|f| f.log_ratio().is_none()), "the damaged fill is not used");
     }
 
     #[test]
