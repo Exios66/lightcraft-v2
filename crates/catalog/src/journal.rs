@@ -65,6 +65,7 @@
 //! | 11 | lens database profiles named in the Optics panel | `EmbeddedLens.source` |
 //! | 12 | history steps and versions share segmentation grids (#2154) | `Catalog.grids`, `SegMask.grid` |
 //! | 13 | Lens Blur | `DevelopSettings.lens_blur`, `Mask.adjust.lens_blur` |
+//! | 14 | Sneaky Erase stored fills share the grid table | `Spot.fill`, `StoredFill.grid` |
 //!
 //! Rules:
 //! - **Bump [`VERSION`]** (and add a row above) in the change that adds an [`Op`] variant or a
@@ -89,7 +90,7 @@ pub const LOG: &str = "catalog.log";
 const FORMAT: &str = "lightcraft-catalog";
 /// The catalog format this build writes (and the newest it reads). See the module docs →
 /// *Format versions*; bump it whenever an [`Op`] variant or a serialized field is added.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// When [`Journal::wants_snapshot`] says it's time to compact the log.
 #[derive(Clone, Copy, Debug)]
@@ -378,12 +379,12 @@ fn write_snapshot_owned(store: &mut dyn Store, seq: u64, mut snapshot: Catalog) 
         let mut index: std::collections::HashMap<String, u32> = std::collections::HashMap::new();
         {
             let mut see = |s: &lightcraft_develop::DevelopSettings| {
-                s.visit_seg_masks(&mut |m| {
+                s.visit_grids(&mut |data| {
                     // borrowed lookup: a grid every history step shares is not cloned just to
                     // find it already indexed (only a new grid is copied, into pool and table)
-                    if !m.data.is_empty() && !index.contains_key(m.data.as_str()) {
-                        index.insert(m.data.clone(), pool.len() as u32);
-                        pool.push(m.data.clone());
+                    if !data.is_empty() && !index.contains_key(data) {
+                        index.insert(data.to_string(), pool.len() as u32);
+                        pool.push(data.to_string());
                     }
                 });
             };
