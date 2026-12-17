@@ -565,3 +565,34 @@ fn a_dangling_fill_reference_clears_the_fill_and_keeps_the_spot() {
     assert_eq!(p.develop.spots.len(), 1, "the spot stays");
     assert_eq!(p.develop.spots[0].fill, None, "the dangling fill is cleared");
 }
+
+/// Builds of this branch before upstream's formats 17 to 19 stamped libraries with stored fills 16, then 17. Read as
+/// those upstream formats, their fills (interned in the grid table) still load, and the library is upgraded with them.
+#[test]
+fn fills_stamped_16_or_17_by_earlier_builds_load_and_upgrade() {
+    let fill = sample_fill();
+    let id = PhotoId(1);
+    let mut live = Catalog::new();
+    live.apply(Op::AddPhoto { photo: Box::new(Photo::new(id, Source::File { path: "/p/f.jpg".into() }, "f.jpg", "JPEG", 60, 40, "2026-01-01")) })
+        .unwrap();
+    live.apply(Op::SetDevelop { id, settings: Arc::new(settings_with_fill(fill.clone(), 0.3)), label: "Remove".into(), edited: Some("t".into()) })
+        .unwrap();
+    let written = MemStore::new();
+    let (mut j, _, _) = open(&written);
+    j.snapshot(&live).unwrap();
+    drop(j);
+    let current = String::from_utf8(written.get(SNAPSHOT).unwrap()).unwrap();
+    assert!(current.contains("\"grids\":["), "the fill is interned in the grid table");
+    for older in [16, 17] {
+        let stamped = current.replacen(&format!("\"version\":{VERSION},"), &format!("\"version\":{older},"), 1);
+        assert_ne!(stamped, current, "v{older}: the stamp was replaced");
+        let m = MemStore::new();
+        m.set(SNAPSHOT, stamped.into_bytes());
+        let (_, loaded, report) = open(&m);
+        assert_eq!(report.upgraded_from, Some(older), "v{older}");
+        assert_eq!(loaded.photo(id).unwrap().develop.spots[0].fill.as_ref(), Some(&fill), "v{older}: the fill is read");
+        assert_eq!(snapshot_version(&m), u64::from(VERSION), "v{older}: upgraded");
+        let (_, again, _) = open(&m);
+        assert_eq!(again.photo(id).unwrap().develop.spots[0].fill.as_ref(), Some(&fill), "v{older}: the fill survives the upgrade");
+    }
+}
